@@ -129,3 +129,61 @@ def test_linux_keeps_cuda_without_asking(monkeypatch):
     monkeypatch.setattr(stt, "Transcriber", lambda **kw: made.append(kw) or "t")
     monkeypatch.setattr(stt, "windows_transcriber", lambda: 1 / 0)
     assert stt.make_transcriber("linux") == "t" and made == [{}]  # Transcriber's cuda/float16
+
+
+# ---- sherpa-onnx backends (optional extra) ----
+
+class FakeSherpa:
+    def __init__(self, backend):
+        FakeSherpa.made.append(backend)
+
+    made: list = []
+
+
+def test_make_transcriber_defaults_to_whisper_and_picks_sherpa(monkeypatch):
+    FakeSherpa.made = []
+    monkeypatch.setattr(stt, "Transcriber", lambda **kw: "whisper")
+    monkeypatch.setattr(stt, "SherpaTranscriber", FakeSherpa)
+    assert stt.make_transcriber("linux") == "whisper"
+    assert stt.make_transcriber("linux", backend="whisper") == "whisper"
+    assert isinstance(stt.make_transcriber("linux", backend="reazonspeech"), FakeSherpa)
+    assert FakeSherpa.made == ["reazonspeech"]
+
+
+def test_missing_sherpa_extra_falls_back_to_whisper(monkeypatch, caplog):
+    def not_installed(backend):
+        raise ImportError("No module named 'sherpa_onnx'")
+
+    monkeypatch.setattr(stt, "Transcriber", lambda **kw: "whisper")
+    monkeypatch.setattr(stt, "SherpaTranscriber", not_installed)
+    assert stt.make_transcriber("linux", backend="sensevoice") == "whisper"
+    assert "lalein[sherpa]" in caplog.text
+
+
+def test_sherpa_transcriber_pads_k2_and_returns_the_text(monkeypatch):
+    seen = {}
+
+    class Stream:
+        def accept_waveform(self, rate, audio):
+            seen["rate"], seen["audio"] = rate, audio
+
+        result = types.SimpleNamespace(text=" はい ")
+
+    class Rec:
+        def create_stream(self):
+            return Stream()
+
+        def decode_stream(self, stream):
+            pass
+
+    rec = types.SimpleNamespace(OfflineRecognizer=types.SimpleNamespace(
+        from_transducer=lambda **kw: Rec(), from_sense_voice=lambda **kw: Rec()))
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", rec)
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", lambda repo, f: f"/cache/{f}")
+    k2 = stt.SherpaTranscriber("reazonspeech")
+    assert k2.transcribe(np.ones(1600, np.float64)) == "はい"
+    assert seen["rate"] == 16000 and seen["audio"].dtype == np.float32
+    assert len(seen["audio"]) == 1600 + 2 * 8000
+    sv = stt.SherpaTranscriber("sensevoice")
+    sv.transcribe(np.ones(1600, np.float32))
+    assert len(seen["audio"]) == 1600

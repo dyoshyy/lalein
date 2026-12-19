@@ -759,7 +759,7 @@ async def _amain(start_paused: bool, sock: Path) -> int:
         log.info("removed old log %s", p.name)
 
     log.info("loading speech recognition")
-    transcriber = await asyncio.to_thread(make_transcriber)
+    transcriber = await asyncio.to_thread(make_transcriber, backend=cfg.stt_backend)
     loop = asyncio.get_running_loop()
 
     vv = Voicevox(speaker_id=cfg.speaker_id if cfg.speaker_id is not None else 0, speed=cfg.speed)

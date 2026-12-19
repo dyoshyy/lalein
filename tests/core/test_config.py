@@ -226,3 +226,14 @@ def test_duplex_defaults_to_auto_and_is_validated(tmp_path, caplog):
     p.write_text('duplex = "simplex"\n', encoding="utf-8")
     assert load_config(p).duplex == "auto"
     assert "duplex" in caplog.text
+
+
+def test_stt_backend_defaults_to_whisper_and_is_validated(tmp_path, caplog):
+    assert load_config(tmp_path / "missing.toml").stt_backend == "whisper"
+    p = tmp_path / "c.toml"
+    for value in ("whisper", "reazonspeech", "sensevoice"):
+        p.write_text(f'stt_backend = "{value}"\n', encoding="utf-8")
+        assert load_config(p).stt_backend == value
+    p.write_text('stt_backend = "vosk"\n', encoding="utf-8")
+    assert load_config(p).stt_backend == "whisper"
+    assert "stt_backend" in caplog.text
