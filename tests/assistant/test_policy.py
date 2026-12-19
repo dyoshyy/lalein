@@ -730,7 +730,7 @@ def test_editing_config_toml_always_asks(cfg_dir):
     "echo x > {d}/config.to?l",
 ])
 def test_bash_that_writes_config_toml_always_asks(cfg_dir, cmd):
-    cmd = cmd.format(p=cfg_dir / "config.toml", d=cfg_dir)
+    cmd = cmd.format(p=(cfg_dir / "config.toml").as_posix(), d=cfg_dir.as_posix())  # a Windows path is quoted or uses /
     assert needs_confirmation("Bash", {"command": cmd}, R)
     assert needs_confirmation("Bash", {"command": cmd}, R, allow=EVERYTHING)
     assert "設定" in describe_action("Bash", {"command": cmd})
@@ -792,6 +792,17 @@ def test_python_calling_the_config_writers_is_an_allow_list_edit(cfg_dir, cmd):
     assert "許可" in describe_action("Bash", {"command": cmd})
 
 
+@pytest.mark.parametrize("cmd", [
+    "echo x > /elsewhere/config.to?l",
+    "echo x > C:UsersaAppDataLocalconfig.to?l",  # what the lexer makes of an unquoted C:\\Users\\a\\config.to?l
+    "echo x > ~/other/config.t*",
+    "echo x > cfg/config.{toml,bak}",
+])
+def test_a_glob_that_can_expand_to_config_toml_asks_in_any_directory(cfg_dir, cmd):
+    assert needs_confirmation("Bash", {"command": cmd}, R, allow=EVERYTHING)
+    assert not needs_confirmation("Bash", {"command": "echo x > /elsewhere/notes.t*"}, R)
+
+
 def test_config_toml_check_ignores_case(cfg_dir):
     for name in ("CONFIG.TOML", "Config.Toml"):
         assert needs_confirmation("Edit", {"file_path": str(cfg_dir / name)}, R)
@@ -801,11 +812,15 @@ def test_config_toml_check_ignores_case(cfg_dir):
 def test_symlink_to_config_toml_counts_as_config_toml(cfg_dir, tmp_path):
     (cfg_dir / "config.toml").write_text("x = 1\n", encoding="utf-8")
     link = tmp_path / "innocent"
-    link.symlink_to(cfg_dir / "config.toml")
-    for cmd in (f"echo x >> {link}", f"tee {link}", f"cp /tmp/n {link}", "echo x >> innocent"):
+    try:
+        link.symlink_to(cfg_dir / "config.toml")
+    except OSError:
+        pytest.skip("no permission to create symlinks")
+    where = link.as_posix()  # in a shell command a Windows path is quoted or written with /
+    for cmd in (f"echo x >> {where}", f"tee {where}", f"cp /tmp/n {where}", "echo x >> innocent"):
         assert needs_confirmation("Bash", {"command": cmd}, tmp_path, allow=EVERYTHING), cmd
     assert needs_confirmation("Edit", {"file_path": str(link)}, tmp_path)
-    assert not needs_confirmation("Bash", {"command": f"cat {link}"}, tmp_path)
+    assert not needs_confirmation("Bash", {"command": f"cat {where}"}, tmp_path)
 
 
 def test_a_word_with_spaces_does_not_match_a_pattern_without_quotes():

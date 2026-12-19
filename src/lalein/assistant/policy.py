@@ -367,6 +367,16 @@ def _norm(path: Path | str) -> str:
     return os.path.normcase(str(path)).lower()
 
 
+def _glob_may_be_config(pattern: str, same_dir: bool) -> bool:
+    """Could the glob expand to config.toml? In its own directory any match counts; elsewhere (the
+    directory may be mangled, e.g. an unquoted Windows path) it needs enough literal text to not
+    be every ``*``. A prefix up to a glob-free character is ignored, for the same mangled path."""
+    name, pat = _config_file().name.lower(), pattern.lower()
+    if not same_dir and len(re.sub(r"[*?\[\]{}]", "", pat)) < 4:
+        return False
+    return any(fnmatchcase(name, pat[k:]) for k in range(len(pat)) if k == 0 or not _GLOB.match(pat[k]))
+
+
 def _is_config(word: str, cwd: Path | None = None) -> bool:
     """The user's config.toml (also through ``~``, a symlink or a relative path), any file called
     that, or a glob that could expand to it. Case is ignored: a Mac or Windows disk does."""
@@ -381,7 +391,7 @@ def _is_config(word: str, cwd: Path | None = None) -> bool:
             return True
         pattern = re.sub(r"\{[^}]*\}", "*", _base(word))
         if _GLOB.search(pattern):
-            return _norm(expanded.parent) == _norm(target.parent) and fnmatchcase(target.name.lower(), pattern.lower())
+            return _glob_may_be_config(pattern, _norm(expanded.parent) == _norm(target.parent))
         if cwd is not None and not expanded.is_absolute():
             expanded = cwd / expanded
         return _norm(expanded.resolve()) == _norm(target.resolve())
