@@ -251,3 +251,13 @@ def test_update_config_keeps_the_stt_filter_table(tmp_path):
     p.write_text('speed = 1.0\n[stt_filter]\nenabled = false\n', encoding="utf-8")
     update_config({"speed": 1.5}, p)
     assert load_config(p).stt_filter.enabled is False
+
+def test_stt_backend_defaults_to_whisper_and_is_validated(tmp_path, caplog):
+    assert load_config(tmp_path / "missing.toml").stt_backend == "whisper"
+    p = tmp_path / "c.toml"
+    for value in ("whisper", "reazonspeech", "sensevoice"):
+        p.write_text(f'stt_backend = "{value}"\n', encoding="utf-8")
+        assert load_config(p).stt_backend == value
+    p.write_text('stt_backend = "vosk"\n', encoding="utf-8")
+    assert load_config(p).stt_backend == "whisper"
+    assert "stt_backend" in caplog.text

@@ -31,6 +31,7 @@ SPEED_MIN = 0.8
 SPEED_MAX = 2.0
 Duplex = Literal["auto", "full", "half"]
 DUPLEXES: tuple[str, ...] = get_args(Duplex)
+STT_BACKENDS = ("whisper", "reazonspeech", "sensevoice")
 LANGUAGES = ("ja", "en")  # the display language (lalein.core.i18n); speech follows the speaker
 
 
@@ -126,6 +127,10 @@ class Config:
     # (what Lalein *says* follows the language you speak, not this)
     language: str | None = None
     stt_filter: SttFilterConfig = field(default_factory=SttFilterConfig)
+    # speech recognizer: "whisper" (the default), or "reazonspeech" / "sensevoice" (run by
+    # sherpa-onnx; needs `uv tool install "lalein[sherpa]"`, else Whisper is used).
+    # reazonspeech hears Japanese only and writes no punctuation; sensevoice is fixed to ja too
+    stt_backend: str = "whisper"
 
 
 def valid_speed(value: Any) -> float | None:
@@ -199,6 +204,11 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
     if language is not None and language not in LANGUAGES:
         log.warning("config: language %r is not one of %s; following the OS", language, "/".join(LANGUAGES))
         language = None
+    stt_backend = data.get("stt_backend", "whisper")
+    if stt_backend not in STT_BACKENDS:
+        log.warning("config: stt_backend %r is not one of %s; using whisper",
+                    stt_backend, "/".join(STT_BACKENDS))
+        stt_backend = "whisper"
     return Config(
         speaker_id=data.get("speaker_id"),
         mic_device=mic,
@@ -209,6 +219,7 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         duplex=duplex,
         language=language,
         stt_filter=_stt_filter_config(data),
+        stt_backend=stt_backend,
     )
 
 
