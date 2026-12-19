@@ -23,6 +23,10 @@ Mic (AudioIn) -> SileroVad -> Endpointer -> Orchestrator, plus the control socke
   (``vad_reset.VadReset``): long silence otherwise makes it slow to notice the next speech.
   ``auto`` sees the output PortAudio found when the daemon started: after switching outputs
   (plugging in headphones), restart the daemon, or set ``duplex = "half"``.
+- Transcript filter (``voice.stt_filter``, ``[stt_filter]`` in the config): what the recognizer
+  makes up (stock phrases, low Whisper confidence, too little voiced audio, and the echo of what
+  Lalein itself just said while it speaks and shortly after) is dropped before the log, the watch
+  and the brain see it; the reason is one INFO line ("transcript filtered (...)").
 - Startup: if another daemon holds the socket, exit 3 (EXIT_ALREADY_RUNNING) before any heavy
   import; the unit has RestartPreventExitStatus=3.
 - Stuck audio (``player.Player`` or ``audio_in.AudioIn`` gave up on PortAudio, e.g. after
@@ -747,6 +751,7 @@ async def _amain(start_paused: bool, sock: Path) -> int:
     from lalein.voice.endpoint import Endpointer
     from lalein.voice.player import Player
     from lalein.voice.stt import make_transcriber
+    from lalein.voice.stt_filter import SpeechTracker, SttFilter, filtered_transcribe, tracked_speak
     from lalein.voice.text import is_hallucination
     from lalein.voice.tts import DEFAULT_SPEAKER, RATE, Voicevox
     from lalein.voice.vad import SileroVad
@@ -774,6 +779,12 @@ async def _amain(start_paused: bool, sock: Path) -> int:
     feed = ActivityFeed(hub.publish, offline_reasons=lambda: daemon.offline_reasons,
                         publish_live=hub.publish_live)
 
+    tracker = SpeechTracker()
+    stt_filter = SttFilter(cfg.stt_filter, tracker)
+
+    def on_filtered(why: str) -> None:
+        log.info("transcript filtered (%s)", why)
+
     def on_heard(text: str) -> None:
         text = (text or "").strip()
         if not text or is_hallucination(text) or daemon.paused:
@@ -792,8 +803,9 @@ async def _amain(start_paused: bool, sock: Path) -> int:
 
     orch = Orchestrator(
         new_brain,
-        transcribe=logged_transcribe(transcriber.transcribe, loop, on_heard),
-        speak=watch.guard_speak(logged_speak(speaker.speak, clog.replied)),
+        transcribe=logged_transcribe(filtered_transcribe(transcriber, stt_filter, on_filtered), loop,
+                                     on_heard),
+        speak=watch.guard_speak(logged_speak(tracked_speak(speaker.speak, tracker), clog.replied)),
         stop_speaking=speaker.stop,
         prefetch=speaker.prefetch,
     )
