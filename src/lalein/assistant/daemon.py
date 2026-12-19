@@ -57,7 +57,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import date
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 import numpy as np
@@ -67,6 +67,9 @@ from lalein.core.diag import RateLimitedLog, Window
 from lalein.voice.endpoint import SpeechStarted, Utterance
 from lalein.voice.mics import output_is_builtin_speaker, output_is_headphones
 from lalein.voice.vad_reset import VadReset
+
+if TYPE_CHECKING:
+    from lalein.core.config import Config
 
 log = logging.getLogger(__name__)
 
@@ -753,7 +756,7 @@ async def _amain(start_paused: bool, sock: Path) -> int:
     from lalein.voice.stt import make_transcriber
     from lalein.voice.stt_filter import SpeechTracker, SttFilter, filtered_transcribe, tracked_speak
     from lalein.voice.text import is_hallucination
-    from lalein.voice.tts import DEFAULT_SPEAKER, RATE, Voicevox
+    from lalein.voice.tts import DEFAULT_SPEAKER, RATE
     from lalein.voice.vad import SileroVad
 
     cfg = load_config()
@@ -767,8 +770,7 @@ async def _amain(start_paused: bool, sock: Path) -> int:
     transcriber = await asyncio.to_thread(make_transcriber, backend=cfg.stt_backend)
     loop = asyncio.get_running_loop()
 
-    vv = Voicevox(speaker_id=cfg.speaker_id if cfg.speaker_id is not None else 0, speed=cfg.speed,
-                  pitch=cfg.pitch, intonation=cfg.intonation)
+    vv = make_voicevox(cfg)
     watch = TtsWatch(vv, lambda offline: daemon.set_offline("tts", offline),
                      speaker_name=DEFAULT_SPEAKER if cfg.speaker_id is None else None)
     guard = AudioGuard(lambda: daemon.stop())
@@ -843,6 +845,14 @@ async def _amain(start_paused: bool, sock: Path) -> int:
         await vv.aclose()
     log.info("bye")
     return guard.exit_code
+
+
+def make_voicevox(cfg: "Config"):
+    """The Voicevox client with the voice from ``cfg`` (speaker, speed, pitch, intonation)."""
+    from lalein.voice.tts import Voicevox
+
+    return Voicevox(speaker_id=cfg.speaker_id if cfg.speaker_id is not None else 0, speed=cfg.speed,
+                    pitch=cfg.pitch, intonation=cfg.intonation)
 
 
 def main(argv: list[str] | None = None) -> int:

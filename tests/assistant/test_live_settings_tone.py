@@ -62,3 +62,10 @@ async def test_out_of_range_pitch_and_intonation_change_nothing(env):  # noqa: F
         assert "error" in await live.set(key, raw), (key, raw)
     assert (cfg.pitch, cfg.intonation, vv.pitch, vv.intonation) == (0.0, 1.0, 0.0, 1.0)
     assert path.read_text(encoding="utf-8") == before
+
+
+def test_parse_intonation_takes_the_same_notation_as_parse_pitch():
+    assert parse_intonation(".8") == 0.8 and parse_intonation("+1.2") == 1.2
+    for bad in ("-1", "-.8", "+", "."):
+        with pytest.raises(ValueError):
+            parse_intonation(bad)

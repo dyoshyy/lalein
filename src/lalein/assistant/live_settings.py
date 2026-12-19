@@ -96,7 +96,7 @@ def parse_pitch(raw: str) -> float:
 def parse_intonation(raw: str) -> float:
     raw = raw.strip()
     bad = ValueError(f"intonation must be a number {INTONATION_MIN:g}..{INTONATION_MAX:g}: {raw!r}")
-    if not re.fullmatch(r"\d+(\.\d+)?", raw):
+    if not re.fullmatch(r"[+-]?(\d+(\.\d+)?|\.\d+)", raw):
         raise bad
     value = float(raw)
     intonation = valid_intonation(value) if math.isfinite(value) else None
