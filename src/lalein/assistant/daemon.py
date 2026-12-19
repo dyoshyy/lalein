@@ -63,6 +63,7 @@ import httpx
 import numpy as np
 
 from lalein.core import control, platform
+from lalein.core.config import load_allow
 from lalein.core.diag import RateLimitedLog, Window
 from lalein.voice.endpoint import SpeechStarted, Utterance
 from lalein.voice.mics import output_is_builtin_speaker, output_is_headphones
@@ -795,7 +796,8 @@ async def _amain(start_paused: bool, sock: Path) -> int:
     def new_brain() -> ClaudeBrain:  # cfg.model is changed live by the settings window
         live.brain_started(cfg.model)
         return ClaudeBrain(cfg.workdir, [cfg.knowledge_dir] if cfg.knowledge_dir else [],
-                           model=cfg.model, instructions=lambda: harness.system_prompt(cfg))
+                           model=cfg.model, instructions=lambda: harness.system_prompt(cfg),
+                           allow=load_allow)
 
     def on_say(text: str, kind: str) -> None:
         live.stop_preview()  # Lalein itself speaking cuts a settings sample

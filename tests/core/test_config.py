@@ -1,3 +1,4 @@
+import tomllib
 import json
 from pathlib import Path
 
@@ -261,3 +262,97 @@ def test_stt_backend_defaults_to_whisper_and_is_validated(tmp_path, caplog):
     p.write_text('stt_backend = "vosk"\n', encoding="utf-8")
     assert load_config(p).stt_backend == "whisper"
     assert "stt_backend" in caplog.text
+
+# ---- [confirm] allow ----
+
+import pytest
+
+from lalein.core.config import load_allow, update_config_table
+
+
+def write(tmp_path, text):
+    p = tmp_path / "c.toml"
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def test_load_allow_missing_file_is_empty(tmp_path):
+    assert load_allow(tmp_path / "missing.toml") == ()
+
+
+def test_load_allow_reads_confirm_table(tmp_path):
+    p = write(tmp_path, 'speed = 1.5\n[confirm]\nallow = ["mcp__Neon__run_sql", "Bash:git push *"]\n')
+    assert load_allow(p) == ("mcp__Neon__run_sql", "Bash:git push *")
+
+
+@pytest.mark.parametrize("text", [
+    "confirm = 1\n",
+    "[confirm]\nallow = \"x\"\n",
+    "[confirm]\nallow = [1, 2]\n",
+    "[confirm]\nallow = [\"\", \"  \"]\n",
+])
+def test_load_allow_wrong_types_fall_back_to_empty(tmp_path, text):
+    assert load_allow(write(tmp_path, text)) == ()
+
+
+def test_load_allow_drops_bad_entries_and_bare_shell_patterns(tmp_path):
+    p = write(tmp_path, '[confirm]\nallow = ["a__b", 3, "Bash", "Monitor", "Bash:", "Bash:ls *"]\n')
+    assert load_allow(p) == ("a__b", "Bash:ls *")
+
+
+def test_load_allow_broken_toml_is_empty_and_does_not_raise(tmp_path):
+    assert load_allow(write(tmp_path, "[confirm\nallow = [")) == ()
+
+
+def test_load_allow_picks_up_file_change_without_restart(tmp_path):
+    p = write(tmp_path, '[confirm]\nallow = ["a"]\n')
+    assert load_allow(p) == ("a",)
+    p.write_text('[confirm]\nallow = ["a", "bb"]\n', encoding="utf-8")
+    assert load_allow(p) == ("a", "bb")
+    p.unlink()
+    assert load_allow(p) == ()
+
+
+def test_update_config_table_adds_confirm_table_keeping_comments(tmp_path):
+    p = write(tmp_path, '# my config\nspeed = 1.5  # fast\n\n[other]\nx = 1\n')
+    update_config_table("confirm", "allow", ["a", "Bash:ls *"], p)
+    text = p.read_text(encoding="utf-8")
+    assert text.startswith('# my config\nspeed = 1.5  # fast\n\n[other]\nx = 1\n')
+    assert load_allow(p) == ("a", "Bash:ls *")
+
+
+def test_update_config_table_replaces_existing_allow_line(tmp_path):
+    p = write(tmp_path, '[confirm]\n# note\nallow = ["a"]\nother = 2\n')
+    update_config_table("confirm", "allow", ["b"], p)
+    assert p.read_text(encoding="utf-8") == '[confirm]\n# note\nallow = ["b"]\nother = 2\n'
+
+
+def test_update_config_table_adds_key_to_existing_table(tmp_path):
+    p = write(tmp_path, '[confirm]\nother = 2\n\n[x]\ny = 1\n')
+    update_config_table("confirm", "allow", ["b"], p)
+    assert tomllib.loads(p.read_text(encoding="utf-8")) == {"confirm": {"other": 2, "allow": ["b"]}, "x": {"y": 1}}
+
+
+def test_update_config_table_handles_multiline_array(tmp_path):
+    p = write(tmp_path, '[confirm]\nallow = [\n  "a",\n  "b",\n]\n[x]\ny = 1\n')
+    update_config_table("confirm", "allow", ["c"], p)
+    assert tomllib.loads(p.read_text(encoding="utf-8")) == {"confirm": {"allow": ["c"]}, "x": {"y": 1}}
+
+
+def test_update_config_table_keeps_other_tables_and_toplevel_keys(tmp_path):
+    p = write(tmp_path, 'speed = 1.5\n[a]\nk = "v"\n[confirm]\nallow = ["a"]\n[b]\nz = true\n')
+    update_config_table("confirm", "allow", ["a", "b"], p)
+    assert tomllib.loads(p.read_text(encoding="utf-8")) == {
+        "speed": 1.5, "a": {"k": "v"}, "confirm": {"allow": ["a", "b"]}, "b": {"z": True}}
+
+
+def test_update_config_table_refuses_broken_toml(tmp_path):
+    p = write(tmp_path, "[confirm\nallow = [")
+    with pytest.raises(ValueError):
+        update_config_table("confirm", "allow", ["a"], p)
+    assert p.read_text(encoding="utf-8") == "[confirm\nallow = ["
+
+
+def test_load_config_ignores_confirm_table(tmp_path):
+    p = write(tmp_path, 'speed = 1.5\n[confirm]\nallow = ["a"]\n')
+    assert load_config(p).speed == 1.5

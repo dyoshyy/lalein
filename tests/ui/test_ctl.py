@@ -592,3 +592,76 @@ def test_spawn_character_runs_the_ctl_in_the_background(monkeypatch):
     ctl.spawn_character("show")
     ctl.spawn_character_toggle()
     assert seen == [["ctl", "character", "show"], ["ctl", "character", "toggle"]]
+
+
+# ---- allow add|list|remove ----
+
+@pytest.fixture
+def cfg(tmp_path, monkeypatch):
+    from lalein.core import config
+
+    p = tmp_path / "config.toml"
+    monkeypatch.setattr(config, "CONFIG_PATH", p)
+    return p
+
+
+def allow(capsys, *args):
+    code = ctl.main(["allow", *args])
+    out = capsys.readouterr().out
+    return code, json.loads(out)
+
+
+def test_allow_add_list_remove_roundtrip(cfg, capsys):
+    assert allow(capsys, "add", "mcp__Neon__run_sql")[0] == 0
+    assert allow(capsys, "add", "Bash:git push *")[0] == 0
+    assert allow(capsys, "list") == (0, {"allow": ["mcp__Neon__run_sql", "Bash:git push *"]})
+    assert allow(capsys, "remove", "mcp__Neon__run_sql")[0] == 0
+    assert allow(capsys, "list") == (0, {"allow": ["Bash:git push *"]})
+
+
+def test_allow_add_is_idempotent(cfg, capsys):
+    allow(capsys, "add", "a__b")
+    assert allow(capsys, "add", "a__b")[0] == 0
+    assert allow(capsys, "list")[1] == {"allow": ["a__b"]}
+
+
+def test_allow_remove_missing_returns_error(cfg, capsys):
+    code, resp = allow(capsys, "remove", "nope")
+    assert code == 2 and "error" in resp
+
+
+@pytest.mark.parametrize("pattern", ["", "  ", "a\nb", "a\x00b", "Bash:", "Bash", "Monitor"])
+def test_allow_add_rejects_empty_or_control_chars(cfg, capsys, pattern):
+    code, resp = allow(capsys, "add", pattern)
+    assert code == 2 and "error" in resp
+    assert not cfg.exists() or "allow" not in cfg.read_text(encoding="utf-8")
+
+
+def test_allow_add_warns_about_wildcards(cfg, capsys):
+    assert "note" in allow(capsys, "add", "mcp__Neon__*")[1]
+    assert "note" not in allow(capsys, "add", "mcp__Neon__run_sql")[1]
+
+
+def test_allow_works_without_daemon(cfg, capsys, monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("allow must not talk to the daemon")
+
+    monkeypatch.setattr(ctl, "request", boom)
+    assert allow(capsys, "add", "a__b")[0] == 0
+    assert allow(capsys, "list")[0] == 0
+
+
+def test_allow_on_broken_config_does_not_overwrite_it(cfg, capsys):
+    cfg.write_text("[confirm\nallow = [", encoding="utf-8")
+    code, resp = allow(capsys, "add", "a__b")
+    assert code == 2 and "error" in resp
+    assert cfg.read_text(encoding="utf-8") == "[confirm\nallow = ["
+
+
+def test_allow_bad_usage_prints_usage(cfg, capsys):
+    assert ctl.main(["allow"]) == 2
+    assert ctl.main(["allow", "add"]) == 2
+
+
+def test_usage_mentions_allow():
+    assert "allow add" in ctl.USAGE and "allow list" in ctl.USAGE and "allow remove" in ctl.USAGE

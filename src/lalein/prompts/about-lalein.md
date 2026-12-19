@@ -72,6 +72,7 @@ Everything else runs at once: reading, writing and editing files, and running ot
   - `watch` and `settings`.
   - `character ...`.
   - `debug`: what the mic hears.
+  - `allow list`, `allow add <pattern>` and `allow remove <pattern>`: tool calls that may run without the spoken "OK?" question. A pattern is a tool name (`mcp__Neon__run_sql`, `mcp__Neon__*`) or `Bash:<command glob>` for one plain shell command (`Bash:git push origin main`). Never add one on your own. `allow add` always asks the user first, and so does any edit of config.toml. sudo and force pushes always ask, whatever the list says.
 - `lalein`:
   - `doctor`: checks the installation and says what is wrong.
   - `update [--check]`: installs the newest release. A Linux git checkout updates with `git pull` and `uv sync`.

@@ -515,3 +515,228 @@ def test_parse_confirmation(t, exp):
 ])
 def test_parse_confirmation_more(t, exp):
     assert parse_confirmation(t) == exp
+
+
+# ---- the allow list: [confirm] allow = [...] ----
+
+def allowed(tool: str, inp: dict, *patterns: str) -> bool:
+    """True when the allow list lets the call run without asking."""
+    return not needs_confirmation(tool, inp, R, allow=patterns)
+
+
+def allowed_bash(cmd: str, *patterns: str) -> bool:
+    return allowed("Bash", {"command": cmd}, *patterns)
+
+
+def test_allow_mcp_tool_name_skips_confirmation():
+    sql = {"query": "delete from t"}
+    assert needs_confirmation("mcp__Neon__run_sql", sql, R)
+    assert allowed("mcp__Neon__run_sql", sql, "mcp__Neon__run_sql")
+
+
+def test_allow_mcp_glob_matches_whole_server():
+    assert allowed("mcp__Neon__run_sql", {}, "mcp__Neon__*")
+    assert allowed("mcp__Neon__delete_project", {}, "mcp__Neon__*")
+    assert not allowed("mcp__claude_ai_Gmail__send_message", {}, "mcp__Neon__*")
+
+
+def test_allow_is_case_sensitive():
+    assert not allowed("mcp__Neon__run_sql", {}, "mcp__neon__run_sql")
+    assert not allowed_bash("rm -rf /tmp/x", "Bash:RM *")
+
+
+def test_allow_does_not_affect_unlisted_tools():
+    assert not allowed("mcp__claude_ai_Gmail__send_message", {}, "mcp__Neon__run_sql")
+    assert not allowed("RemoteTrigger", {}, "mcp__Neon__run_sql")
+
+
+def test_allow_bash_glob_matches_single_command():
+    assert allowed_bash("git push origin main", "Bash:git push *")
+    assert allowed_bash("rm -rf /tmp/build-1", "Bash:rm -rf /tmp/build*")
+
+
+def test_allow_bash_does_not_match_other_commands():
+    assert not allowed_bash("rm -rf /tmp/other", "Bash:rm -rf /tmp/build*")
+    assert not allowed_bash("git clean -fd", "Bash:git push *")
+
+
+@pytest.mark.parametrize("cmd", [
+    "rm -rf /tmp/x; echo hi",
+    "rm -rf /tmp/x && echo hi",
+    "rm -rf /tmp/x || echo hi",
+    "rm -rf /tmp/x | cat",
+    "rm -rf /tmp/x & echo hi",
+    "rm -rf /tmp/x\necho hi",
+])
+def test_allow_bash_rejects_compound_commands(cmd):
+    assert not allowed_bash(cmd, "Bash:rm *")
+
+
+@pytest.mark.parametrize("cmd", [
+    'rm -rf "$(echo /tmp/x)"',
+    "rm -rf $(echo /tmp/x)",
+    "rm -rf `echo /tmp/x`",
+    'rm -rf "`echo /tmp/x`"',
+])
+def test_allow_bash_rejects_command_substitution_and_backticks(cmd):
+    assert not allowed_bash(cmd, "Bash:rm *")
+
+
+@pytest.mark.parametrize("cmd", [
+    "(rm -rf /tmp/x)",
+    "rm -rf /tmp/x > /tmp/out",
+    "rm -rf /tmp/x 2>&1",
+    "rm -rf /tmp/x < /dev/null",
+])
+def test_allow_bash_rejects_subshell_and_redirect(cmd):
+    assert not allowed_bash(cmd, "Bash:rm *")
+
+
+def test_allow_bash_quoted_separator_is_one_command():
+    assert allowed_bash('rm -rf "/tmp/a;b"', "Bash:rm *")
+    assert allowed_bash("rm -rf '/tmp/a && b'", "Bash:rm *")
+
+
+def test_allow_bash_line_continuation_cannot_bypass():
+    assert allowed_bash("git push \\\norigin main", "Bash:git push origin main")
+    assert not allowed_bash("git push \\\n; rm -rf x", "Bash:git push *")
+
+
+@pytest.mark.parametrize("cmd", [
+    "sudo rm -rf /tmp/x",
+    "doas rm /tmp/x",
+    "bash -c 'sudo rm /tmp/x'",
+    "env sudo rm /tmp/x",
+    "sudo git push origin main",
+])
+def test_allow_never_skips_sudo(cmd):
+    assert not allowed_bash(cmd, "Bash:*")
+
+
+@pytest.mark.parametrize("cmd", [
+    "git push -f origin main",
+    "git push --force origin main",
+    "git push --force-with-lease origin main",
+    "git push origin +main",
+    "git push origin main:+dst",
+    "git -C x push -f",
+    "git push --mirror",
+])
+def test_allow_never_skips_force_push(cmd):
+    assert not allowed_bash(cmd, "Bash:*", "Bash:git *")
+
+
+def test_allow_never_skips_unknown_depth():
+    deep = "echo hi"
+    for _ in range(12):
+        deep = f"eval '{deep}'"
+    assert not allowed_bash(deep, "Bash:*")
+
+
+@pytest.mark.parametrize("cmd", [
+    "laleinctl allow add mcp__x__y",
+    "/home/a/.local/bin/laleinctl allow add 'Bash:rm *'",
+    "C:\\Users\\a\\laleinctl.exe allow add x",
+    "env laleinctl allow add x",
+    "bash -c 'laleinctl allow add x'",
+    "uv run laleinctl allow add x",
+])
+def test_allow_never_skips_laleinctl_allow_add(cmd):
+    assert not allowed_bash(cmd, "Bash:*", "Bash:laleinctl *")
+    assert needs_confirmation("Bash", {"command": cmd}, R)
+
+
+def test_allow_list_and_remove_need_no_confirmation():
+    assert not bash("laleinctl allow list")
+    assert not bash("laleinctl allow remove mcp__x__y")
+
+
+def test_allow_add_is_described_as_an_allow_list_edit():
+    assert "許可" in describe_action("Bash", {"command": "laleinctl allow add mcp__x__y"})
+
+
+def test_allow_can_override_delete_but_only_for_single_command():
+    assert needs_confirmation("Bash", {"command": "rm -rf /tmp/x1"}, R)
+    assert allowed_bash("rm -rf /tmp/x1", "Bash:rm -rf /tmp/x*")
+    assert not allowed_bash("rm -rf /tmp/x1 && rm -rf ~", "Bash:rm -rf /tmp/x*")
+
+
+@pytest.mark.parametrize("pattern", ["Bash", "Monitor", "*", "Bash*", "Mon*"])
+def test_bare_bash_pattern_is_ignored(pattern):
+    assert not allowed_bash("rm -rf /tmp/x", pattern)
+    assert not allowed("Monitor", {"command": "rm -rf /tmp/x"}, pattern)
+
+
+def test_monitor_ignores_bash_patterns():
+    assert not allowed("Monitor", {"command": "rm -rf /tmp/x1"}, "Bash:rm -rf /tmp/x*")
+
+
+def test_monitor_still_asks_for_sudo_even_with_patterns():
+    assert not allowed("Monitor", {"command": "sudo ls"}, "Bash:*")
+
+
+def test_no_allow_keeps_existing_behavior():
+    for allow in (None, (), []):
+        assert needs_confirmation("Bash", {"command": "rm x"}, R, allow=allow)
+        assert not needs_confirmation("Bash", {"command": "ls"}, R, allow=allow)
+
+
+def test_scan_all_reports_sudo_after_delete():
+    from lalein.assistant.policy import _scan_all
+
+    kinds = [f.kind for f in _scan_all("rm x; sudo ls")]
+    assert kinds == ["delete", "sudo"]
+    assert [f.kind for f in _scan_all("bash -c 'rm x; sudo ls'")] == ["delete", "sudo"]
+
+
+# ---- config.toml is never edited silently ----
+
+@pytest.fixture
+def cfg_dir(tmp_path, monkeypatch):
+    from lalein.core import platform
+
+    d = tmp_path / "cfg"
+    d.mkdir()
+    monkeypatch.setattr(platform, "config_dir", lambda *a, **k: d)
+    return d
+
+
+def test_editing_config_toml_always_asks(cfg_dir):
+    path = str(cfg_dir / "config.toml")
+    for tool, key in (("Edit", "file_path"), ("Write", "file_path"), ("MultiEdit", "file_path")):
+        assert needs_confirmation(tool, {key: path}, R)
+        assert needs_confirmation(tool, {key: path}, R, allow=[tool, "*"])
+    assert needs_confirmation("Edit", {"file_path": "~/.config/lalein/config.toml"}, R)
+    assert not needs_confirmation("Edit", {"file_path": "/tmp/notes.md"}, R)
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo 'x' >> {p}",
+    "echo x > ~/.config/lalein/config.toml",
+    "cat <<EOF > config.toml\nx\nEOF",
+    "sed -i 's/a/b/' {p}",
+    "sed -i.bak s/a/b/ config.toml",
+    "perl -pi -e 's/a/b/' {p}",
+    "echo x | tee -a {p}",
+    "cp /tmp/new.toml {p}",
+    "mv /tmp/new.toml {p}",
+    "python3 -c \"open('{p}','w').write('x')\"",
+    "bash -c 'echo x >> {p}'",
+    "echo x > {d}/config.to?l",
+])
+def test_bash_that_writes_config_toml_always_asks(cfg_dir, cmd):
+    cmd = cmd.format(p=cfg_dir / "config.toml", d=cfg_dir)
+    assert needs_confirmation("Bash", {"command": cmd}, R)
+    assert needs_confirmation("Bash", {"command": cmd}, R, allow=["Bash:*"])
+    assert "設定" in describe_action("Bash", {"command": cmd})
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat {p}",
+    "grep speed {p}",
+    "git diff config.toml",
+    "less ~/.config/lalein/config.toml",
+    "echo hi > /tmp/out.txt",
+])
+def test_bash_that_only_reads_config_toml_does_not_ask(cfg_dir, cmd):
+    assert not needs_confirmation("Bash", {"command": cmd.format(p=cfg_dir / "config.toml")}, R)
