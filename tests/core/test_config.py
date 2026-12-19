@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from lalein.core.config import load_config
+from lalein.core.config import load_config, update_config
 
 
 def test_mic_device_defaults_to_the_os_default_input(tmp_path):
@@ -226,3 +226,38 @@ def test_duplex_defaults_to_auto_and_is_validated(tmp_path, caplog):
     p.write_text('duplex = "simplex"\n', encoding="utf-8")
     assert load_config(p).duplex == "auto"
     assert "duplex" in caplog.text
+
+
+def test_stt_filter_defaults_are_on():
+    from lalein.core.config import SttFilterConfig
+
+    c = SttFilterConfig()
+    assert c.enabled and c.echo_guard
+    assert load_config(Path("/nonexistent/x.toml")).stt_filter == c
+
+
+def test_stt_filter_table_overrides_and_ignores_bad_values(tmp_path, caplog):
+    p = tmp_path / "config.toml"
+    p.write_text('[stt_filter]\nenabled = false\nphrase_max_chars = 20\navg_logprob_min = "x"\n'
+                 'extra_phrases = ["またね"]\nbogus = 1\n', encoding="utf-8")
+    c = load_config(p).stt_filter
+    assert c.enabled is False and c.phrase_max_chars == 20
+    assert c.avg_logprob_min == -1.5  # the bad value falls back to the default
+    assert c.extra_phrases == ("またね",)
+
+
+def test_update_config_keeps_the_stt_filter_table(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text('speed = 1.0\n[stt_filter]\nenabled = false\n', encoding="utf-8")
+    update_config({"speed": 1.5}, p)
+    assert load_config(p).stt_filter.enabled is False
+
+def test_stt_backend_defaults_to_whisper_and_is_validated(tmp_path, caplog):
+    assert load_config(tmp_path / "missing.toml").stt_backend == "whisper"
+    p = tmp_path / "c.toml"
+    for value in ("whisper", "reazonspeech", "sensevoice"):
+        p.write_text(f'stt_backend = "{value}"\n', encoding="utf-8")
+        assert load_config(p).stt_backend == value
+    p.write_text('stt_backend = "vosk"\n', encoding="utf-8")
+    assert load_config(p).stt_backend == "whisper"
+    assert "stt_backend" in caplog.text

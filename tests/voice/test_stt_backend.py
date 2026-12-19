@@ -129,3 +129,129 @@ def test_linux_keeps_cuda_without_asking(monkeypatch):
     monkeypatch.setattr(stt, "Transcriber", lambda **kw: made.append(kw) or "t")
     monkeypatch.setattr(stt, "windows_transcriber", lambda: 1 / 0)
     assert stt.make_transcriber("linux") == "t" and made == [{}]  # Transcriber's cuda/float16
+
+
+def test_faster_whisper_transcriber_returns_segment_metrics(monkeypatch):
+    import types as t
+
+    segs = [t.SimpleNamespace(text=" こんにちは", no_speech_prob=0.1, avg_logprob=-0.3, compression_ratio=1.1)]
+    model = t.SimpleNamespace(transcribe=lambda audio, **kw: (iter(segs), None))
+    tr = stt.Transcriber.__new__(stt.Transcriber)
+    tr._model = model
+    d = tr.transcribe_detailed(np.zeros(1600, np.float32))
+    assert (d.text, d.no_speech_prob, d.avg_logprob, d.compression_ratio) == ("こんにちは", 0.1, -0.3, 1.1)
+    assert tr.transcribe(np.zeros(1600, np.float32)) == "こんにちは"
+
+
+def test_mlx_transcriber_returns_segment_metrics(monkeypatch):
+    result = {"text": " こんにちは ", "segments": [
+        {"text": "こんにちは", "no_speech_prob": 0.2, "avg_logprob": -0.5, "compression_ratio": 1.3}]}
+    monkeypatch.setitem(sys.modules, "mlx_whisper",
+                        types.SimpleNamespace(transcribe=lambda audio, **kw: result))
+    d = stt.MlxTranscriber().transcribe_detailed(np.zeros(1600, np.float32))
+    assert (d.text, d.no_speech_prob, d.avg_logprob, d.compression_ratio) == ("こんにちは", 0.2, -0.5, 1.3)
+
+# ---- sherpa-onnx backends (optional extra) ----
+
+class FakeSherpa:
+    def __init__(self, backend):
+        FakeSherpa.made.append(backend)
+
+    made: list = []
+
+
+def test_make_transcriber_defaults_to_whisper_and_picks_sherpa(monkeypatch):
+    FakeSherpa.made = []
+    monkeypatch.setattr(stt, "Transcriber", lambda **kw: "whisper")
+    monkeypatch.setattr(stt, "SherpaTranscriber", FakeSherpa)
+    assert stt.make_transcriber("linux") == "whisper"
+    assert stt.make_transcriber("linux", backend="whisper") == "whisper"
+    assert isinstance(stt.make_transcriber("linux", backend="reazonspeech"), FakeSherpa)
+    assert FakeSherpa.made == ["reazonspeech"]
+
+
+def test_missing_sherpa_extra_falls_back_to_whisper(monkeypatch, caplog):
+    def not_installed(backend):
+        raise ImportError("No module named 'sherpa_onnx'")
+
+    monkeypatch.setattr(stt, "Transcriber", lambda **kw: "whisper")
+    monkeypatch.setattr(stt, "SherpaTranscriber", not_installed)
+    assert stt.make_transcriber("linux", backend="sensevoice") == "whisper"
+    assert "lalein[sherpa]" in caplog.text
+
+
+def test_sherpa_transcriber_pads_k2_and_returns_the_text(monkeypatch):
+    seen = {}
+
+    class Stream:
+        def accept_waveform(self, rate, audio):
+            seen["rate"], seen["audio"] = rate, audio
+
+        result = types.SimpleNamespace(text=" はい ")
+
+    class Rec:
+        def create_stream(self):
+            return Stream()
+
+        def decode_stream(self, stream):
+            pass
+
+    rec = types.SimpleNamespace(OfflineRecognizer=types.SimpleNamespace(
+        from_transducer=lambda **kw: Rec(), from_sense_voice=lambda **kw: Rec()))
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", rec)
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", lambda repo, f: f"/cache/{f}")
+    k2 = stt.SherpaTranscriber("reazonspeech")
+    assert k2.transcribe(np.ones(1600, np.float64)) == "はい"
+    assert seen["rate"] == 16000 and seen["audio"].dtype == np.float32
+    assert len(seen["audio"]) == 1600 + 2 * 8000
+    sv = stt.SherpaTranscriber("sensevoice")
+    sv.transcribe(np.ones(1600, np.float32))
+    assert len(seen["audio"]) == 1600
+
+
+def test_sherpa_failure_other_than_import_falls_back_to_whisper(monkeypatch, caplog):
+    def offline(backend):
+        raise OSError("cannot reach huggingface.co")
+
+    monkeypatch.setattr(stt, "Transcriber", lambda **kw: "whisper")
+    monkeypatch.setattr(stt, "SherpaTranscriber", offline)
+    assert stt.make_transcriber("linux", backend="reazonspeech") == "whisper"
+    assert "cannot reach huggingface.co" in caplog.text
+
+
+def _sherpa_with(texts):
+    seq = iter(texts)
+
+    class Rec:
+        def create_stream(self):
+            return types.SimpleNamespace(accept_waveform=lambda rate, audio: None,
+                                         result=types.SimpleNamespace(text=next(seq)))
+
+        def decode_stream(self, stream):
+            pass
+
+    tr = stt.SherpaTranscriber.__new__(stt.SherpaTranscriber)
+    tr._rec, tr._pad = Rec(), np.zeros(0, np.float32)
+    return tr
+
+
+def test_sherpa_transcribe_detailed_has_no_metrics():
+    d = _sherpa_with([" はい "]).transcribe_detailed(np.ones(1600, np.float32))
+    assert d == stt.Transcription("はい")
+    assert d.no_speech_prob is d.avg_logprob is d.compression_ratio is None
+
+
+def test_filter_works_on_sherpa_output_without_metrics():
+    from lalein.core.config import SttFilterConfig
+    from lalein.voice.stt_filter import SpeechTracker, SttFilter, filtered_transcribe
+
+    tr = _sherpa_with(["ありがとうございました", "今日の天気を教えて", "今日の天気を教えて", "今日の天気を教えて"])
+    tracker = SpeechTracker()
+    drops: list[str] = []
+    run = filtered_transcribe(tr, SttFilter(SttFilterConfig(), tracker), drops.append)
+    voiced = np.full(16000, 0.1, np.float32)
+    assert run(voiced) == "" and drops == ["phrase"]  # stock phrase, no metrics needed
+    assert run(np.zeros(16000, np.float32)) == "" and drops[-1] == "too_quiet"
+    assert run(voiced) == "今日の天気を教えて"  # no metrics and not speaking: kept
+    tracker.started("今日の天気を教えてあげます")
+    assert run(voiced) == "" and drops[-1] == "echo"

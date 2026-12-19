@@ -17,7 +17,9 @@ import logging
 import os
 import sys
 import sysconfig
-from collections.abc import Callable, MutableMapping
+import types
+from collections.abc import Callable, Iterable, MutableMapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +80,40 @@ if sys.platform == "win32":
     add_cuda_dll_dirs()
 
 
+_SEGMENT_KEYS = ("text", "no_speech_prob", "avg_logprob", "compression_ratio")
+
+
+@dataclass(frozen=True)
+class Transcription:
+    """What the recognizer heard, with Whisper's own opinion of it (None: the backend has none)."""
+
+    text: str
+    no_speech_prob: float | None = None  # 1.0: it thinks nobody spoke
+    avg_logprob: float | None = None  # mean token log-probability; lower = guessing
+    compression_ratio: float | None = None  # high = repeating itself
+
+
+def summarize_segments(segments: Iterable[Any]) -> Transcription:
+    """One ``Transcription`` from Whisper segments (objects or dicts with ``text``, ``no_speech_prob``, ``avg_logprob``,
+    ``compression_ratio``). It blames little: no-speech only if *every* segment says so (the
+    minimum), the repetition of the worst segment, the mean log-probability."""
+    segs = [types.SimpleNamespace(**{k: s.get(k) for k in _SEGMENT_KEYS}) if isinstance(s, dict) else s
+            for s in segments]
+    if not segs:
+        return Transcription("", no_speech_prob=1.0)
+
+    def values(name: str) -> list[float]:
+        return [v for s in segs if isinstance(v := getattr(s, name, None), (int, float))]
+
+    nsp, lp, cr = values("no_speech_prob"), values("avg_logprob"), values("compression_ratio")
+    return Transcription(
+        "".join(s.text for s in segs).strip(),
+        no_speech_prob=min(nsp) if nsp else None,
+        avg_logprob=sum(lp) / len(lp) if lp else None,
+        compression_ratio=max(cr) if cr else None,
+    )
+
+
 class Transcriber:
     def __init__(
         self,
@@ -89,7 +125,7 @@ class Transcriber:
 
         self._model = WhisperModel(model, device=device, compute_type=compute_type)
 
-    def transcribe(self, audio: np.ndarray) -> str:
+    def transcribe_detailed(self, audio: np.ndarray) -> Transcription:
         """audio: 16 kHz mono float32."""
         segments, _ = self._model.transcribe(
             audio,
@@ -97,7 +133,10 @@ class Transcriber:
             vad_filter=False,
             condition_on_previous_text=False,
         )
-        return "".join(s.text for s in segments).strip()
+        return summarize_segments(segments)
+
+    def transcribe(self, audio: np.ndarray) -> str:
+        return self.transcribe_detailed(audio).text
 
 
 class MlxTranscriber:
@@ -108,7 +147,7 @@ class MlxTranscriber:
         self._model = model
         self.transcribe(np.zeros(16000, np.float32))  # load/warm the model once
 
-    def transcribe(self, audio: np.ndarray) -> str:
+    def transcribe_detailed(self, audio: np.ndarray) -> Transcription:
         """audio: 16 kHz mono float32."""
         result = self._mlx.transcribe(
             np.asarray(audio, dtype=np.float32),
@@ -116,7 +155,11 @@ class MlxTranscriber:
             language="ja",
             condition_on_previous_text=False,
         )
-        return result["text"].strip()
+        t = summarize_segments(result.get("segments") or [])
+        return Transcription(result["text"].strip(), t.no_speech_prob, t.avg_logprob, t.compression_ratio)
+
+    def transcribe(self, audio: np.ndarray) -> str:
+        return self.transcribe_detailed(audio).text
 
 
 def _cuda_device_count() -> int:
@@ -146,9 +189,70 @@ def windows_transcriber(factory: Callable[..., Any] = Transcriber,
     return factory(device="cpu", compute_type="int8")
 
 
-def make_transcriber(system: str | None = None):
+# sherpa-onnx backends (the optional ``sherpa`` extra): the Hugging Face repo and the int8 files.
+SHERPA_MODELS: dict[str, dict[str, Any]] = {
+    "reazonspeech": {  # ReazonSpeech k2 v2, Apache-2.0, Japanese only, no punctuation
+        "repo": "reazon-research/reazonspeech-k2-v2",
+        "files": {"encoder": "encoder-epoch-99-avg-1.int8.onnx",
+                  "decoder": "decoder-epoch-99-avg-1.int8.onnx",
+                  "joiner": "joiner-epoch-99-avg-1.int8.onnx", "tokens": "tokens.txt"},
+        "pad": 0.5,  # without silence around the speech k2 can drop the start of the audio
+    },
+    "sensevoice": {  # SenseVoice-Small (FunASR model license), zh/en/ja/ko/yue, punctuation
+        "repo": "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+        "files": {"model": "model.int8.onnx", "tokens": "tokens.txt"},
+        "pad": 0.0,
+    },
+}
+SHERPA_THREADS = 4
+
+
+class SherpaTranscriber:
+    """ReazonSpeech k2 or SenseVoice through sherpa-onnx (CPU, int8). On silence and noise they
+    returned 1 to 5 characters in tests (SenseVoice always the same one), not a stock phrase."""
+
+    def __init__(self, backend: str) -> None:
+        import sherpa_onnx
+        from huggingface_hub import hf_hub_download
+
+        spec = SHERPA_MODELS[backend]
+        path = {k: hf_hub_download(spec["repo"], f) for k, f in spec["files"].items()}
+        if backend == "reazonspeech":
+            self._rec = sherpa_onnx.OfflineRecognizer.from_transducer(
+                encoder=path["encoder"], decoder=path["decoder"], joiner=path["joiner"],
+                tokens=path["tokens"], num_threads=SHERPA_THREADS, sample_rate=16000,
+                decoding_method="greedy_search")
+        else:
+            self._rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                model=path["model"], tokens=path["tokens"], num_threads=SHERPA_THREADS,
+                use_itn=True, language="ja")
+        self._pad = np.zeros(int(spec["pad"] * 16000), np.float32)
+        self.transcribe(np.zeros(16000, np.float32))  # warm up
+
+    def transcribe_detailed(self, audio: np.ndarray) -> Transcription:
+        """audio: 16 kHz mono float32. sherpa-onnx gives no confidence, so every metric is None
+        and the filter's metric checks pass; its phrase, voiced-time and echo checks still apply."""
+        audio = np.concatenate([self._pad, np.asarray(audio, dtype=np.float32), self._pad])
+        stream = self._rec.create_stream()
+        stream.accept_waveform(16000, audio)
+        self._rec.decode_stream(stream)
+        return Transcription(stream.result.text.strip())
+
+    def transcribe(self, audio: np.ndarray) -> str:
+        return self.transcribe_detailed(audio).text
+
+
+def make_transcriber(system: str | None = None, backend: str = "whisper"):
     from lalein.core.platform import system as _system
 
+    if backend in SHERPA_MODELS:
+        try:
+            return SherpaTranscriber(backend)
+        except ImportError:
+            log.error("stt_backend %r needs sherpa-onnx (install lalein[sherpa]); using Whisper",
+                      backend)
+        except Exception as e:  # noqa: BLE001 -- offline, a bad download: Whisper still works
+            log.error("stt_backend %r failed to load (%s); using Whisper", backend, e)
     sys_ = system or _system()
     if sys_ == "mac":
         return MlxTranscriber()
