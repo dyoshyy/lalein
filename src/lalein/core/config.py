@@ -14,7 +14,7 @@ import os
 import re
 import shutil
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -32,6 +32,73 @@ SPEED_MAX = 2.0
 Duplex = Literal["auto", "full", "half"]
 DUPLEXES: tuple[str, ...] = get_args(Duplex)
 LANGUAGES = ("ja", "en")  # the display language (lalein.core.i18n); speech follows the speaker
+
+
+@dataclass(frozen=True)
+class SttFilterConfig:
+    """Deterministic gate on what the speech recognizer returns (``[stt_filter]`` in the toml).
+
+    Defaults err on the side of keeping real speech: each metric cut-off sits well past what a
+    clear utterance produces. Set a threshold to an extreme (``avg_logprob_min = -99``) to
+    switch that one check off, or ``enabled = false`` for all of them."""
+
+    enabled: bool = True
+    # 1. stock phrases ("ありがとうございました", "ごめん"...) dropped when the whole utterance is at
+    # most this many characters (punctuation and spaces not counted)
+    phrase_max_chars: int = 24
+    extra_phrases: tuple[str, ...] = ()
+    # Stock phrases that are only ever noise ("ありがとうございました", "ごめん", ご視聴/チャンネル登録/
+    # 字幕...) always go. Everyday words a person says to Lalein ("ありがとうございます",
+    # "ごめんなさい", "すみません", "おやすみなさい") go only with weak evidence: no_speech_prob above
+    # weak_no_speech_prob or avg_logprob below weak_avg_logprob (never when the backend gives no
+    # metrics). strict_phrases = true drops those unconditionally too.
+    strict_phrases: bool = False
+    weak_no_speech_prob: float = 0.5
+    weak_avg_logprob: float = -0.8
+    # 2. Whisper segment metrics (omitted by a backend that has none: then never a reason to drop)
+    no_speech_prob_max: float = 0.85  # above: every segment thought it was not speech
+    avg_logprob_min: float = -1.5  # below: the model was guessing (Whisper's own cut is -1.0)
+    compression_ratio_max: float = 2.4  # above: repeating itself (Whisper's own cut)
+    # 3. audio: 32 ms frames louder than frame_rms_min (RMS, full scale 1.0) count as voiced
+    frame_rms_min: float = 0.005
+    min_voiced_s: float = 0.15
+    # 4. while Lalein speaks and echo_tail_s after: a heard text that matches what it said
+    # (similarity >= echo_similarity) is dropped, and avg_logprob must reach echo_avg_logprob_min.
+    # Different words in the user's own voice are never dropped for speaking (barge-in stays).
+    echo_guard: bool = True
+    echo_tail_s: float = 1.5
+    echo_similarity: float = 0.6
+    echo_avg_logprob_min: float = -1.0
+    # the stricter avg_logprob applies only when speaking covered at least this share of the
+    # utterance (a long utterance that merely began over the tail of a reply is judged normally)
+    echo_min_overlap: float = 0.5
+
+
+def _stt_filter_config(data: dict[str, Any]) -> SttFilterConfig:
+    """``[stt_filter]``: a value of the wrong type is warned about and replaced by the default."""
+    table = data.get("stt_filter")
+    if not isinstance(table, dict):
+        return SttFilterConfig()
+    default = SttFilterConfig()
+    out: dict[str, Any] = {}
+    for f in fields(SttFilterConfig):
+        if f.name not in table:
+            continue
+        value, want = table[f.name], getattr(default, f.name)
+        if f.name == "extra_phrases":
+            good = isinstance(value, list) and all(isinstance(v, str) for v in value)
+            value = tuple(value) if good else None
+        elif isinstance(want, bool):
+            good = isinstance(value, bool)
+        else:
+            good = isinstance(value, (int, float)) and not isinstance(value, bool)
+            value = float(value) if good and isinstance(want, float) else value
+            good = good and (isinstance(want, float) or isinstance(value, int))
+        if value is None or not good:
+            log.warning("config: stt_filter.%s %r is not valid; using %r", f.name, table[f.name], want)
+            continue
+        out[f.name] = value
+    return SttFilterConfig(**out)
 
 
 @dataclass
@@ -58,6 +125,7 @@ class Config:
     # display language of the windows, menus and setup: "ja" or "en"; None follows the OS
     # (what Lalein *says* follows the language you speak, not this)
     language: str | None = None
+    stt_filter: SttFilterConfig = field(default_factory=SttFilterConfig)
 
 
 def valid_speed(value: Any) -> float | None:
@@ -140,6 +208,7 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         knowledge_dir=_dir_setting(data, "knowledge_dir"),
         duplex=duplex,
         language=language,
+        stt_filter=_stt_filter_config(data),
     )
 
 

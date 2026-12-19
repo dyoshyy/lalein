@@ -129,3 +129,24 @@ def test_linux_keeps_cuda_without_asking(monkeypatch):
     monkeypatch.setattr(stt, "Transcriber", lambda **kw: made.append(kw) or "t")
     monkeypatch.setattr(stt, "windows_transcriber", lambda: 1 / 0)
     assert stt.make_transcriber("linux") == "t" and made == [{}]  # Transcriber's cuda/float16
+
+
+def test_faster_whisper_transcriber_returns_segment_metrics(monkeypatch):
+    import types as t
+
+    segs = [t.SimpleNamespace(text=" こんにちは", no_speech_prob=0.1, avg_logprob=-0.3, compression_ratio=1.1)]
+    model = t.SimpleNamespace(transcribe=lambda audio, **kw: (iter(segs), None))
+    tr = stt.Transcriber.__new__(stt.Transcriber)
+    tr._model = model
+    d = tr.transcribe_detailed(np.zeros(1600, np.float32))
+    assert (d.text, d.no_speech_prob, d.avg_logprob, d.compression_ratio) == ("こんにちは", 0.1, -0.3, 1.1)
+    assert tr.transcribe(np.zeros(1600, np.float32)) == "こんにちは"
+
+
+def test_mlx_transcriber_returns_segment_metrics(monkeypatch):
+    result = {"text": " こんにちは ", "segments": [
+        {"text": "こんにちは", "no_speech_prob": 0.2, "avg_logprob": -0.5, "compression_ratio": 1.3}]}
+    monkeypatch.setitem(sys.modules, "mlx_whisper",
+                        types.SimpleNamespace(transcribe=lambda audio, **kw: result))
+    d = stt.MlxTranscriber().transcribe_detailed(np.zeros(1600, np.float32))
+    assert (d.text, d.no_speech_prob, d.avg_logprob, d.compression_ratio) == ("こんにちは", 0.2, -0.5, 1.3)
