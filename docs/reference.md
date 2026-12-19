@@ -34,6 +34,19 @@ the terminal prints the URL. `setup --cli` asks the same questions in the termin
 
 Comments and unknown keys are kept when the tool edits the file. `laleinctl get` / `set speed|pitch|intonation|speaker|model|mic|language <value>` changes them live.
 
+### Tool calls without the spoken question
+
+`[confirm] allow` lists tool calls that run without asking "OK?". It is read on every tool call, so an edit applies at once.
+
+```toml
+[confirm]
+allow = ["mcp__Neon__run_sql", "Bash:git push origin main"]
+```
+
+- A plain pattern is a tool name glob (`mcp__Neon__*`). `Bash:<glob>` covers one plain shell command, never one with `; && | &`, a substitution, a subshell or a redirect. Matching is case-sensitive. `Bash` and `Monitor` alone are ignored, and Monitor never uses `Bash:` patterns.
+- sudo, force pushes, a command too deeply nested to read, `laleinctl allow add` and any write to `config.toml` always ask.
+- `laleinctl allow list | add <pattern> | remove <pattern>` edits the list without the daemon.
+
 ## Where things are
 
 | | Linux | macOS | Windows |

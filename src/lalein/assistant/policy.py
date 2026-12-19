@@ -5,16 +5,26 @@ whenever ``needs_confirmation`` is True; everything else runs silently.
 
 Local work never asks: any shell command, file edits anywhere, Monitor, local built-ins.
 Only these ask: sending mail or messages to people, calendar changes, deleting files or
-data, money, sudo, force pushes, and the built-ins that act remotely for the user.
+data, money, sudo, force pushes, the built-ins that act remotely for the user, and edits
+of the allow list or of config.toml (where the allow list lives).
+
+``[confirm] allow`` (``lalein.core.allowlist``) turns a question into a silent run. It never
+overrides: sudo, force pushes, a command too deeply nested to read, ``laleinctl allow add``
+and writes to config.toml. It covers a shell command only when that is one simple command
+(no ``; && | & newline``, substitution, subshell or redirect), and never Monitor.
 """
 
+import os
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Literal
 
+from lalein.core import allowlist, platform
 from lalein.voice.text import speakable
 
 Confirmation = Literal["yes", "no", "unclear"]
@@ -24,7 +34,7 @@ Confirmation = Literal["yes", "no", "unclear"]
 
 @dataclass(frozen=True)
 class _Finding:
-    kind: Literal["delete", "sudo", "force_push", "unknown"]
+    kind: Literal["delete", "sudo", "force_push", "unknown", "allow_edit", "config_write"]
     cmd: str
     args: tuple[str, ...] = ()
     sub: str = ""  # git subcommand
@@ -37,6 +47,8 @@ _KEYWORDS = frozenset("if then else elif fi do done while until for in case esac
                       "coproc".split())
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 _MAX_DEPTH = 10
+# What an allow list entry can never override.
+_ALWAYS_ASK = frozenset({"sudo", "force_push", "unknown", "allow_edit", "config_write"})
 
 
 def _opts(s: str) -> frozenset[str]:
@@ -180,7 +192,14 @@ def _lex(s: str) -> list[tuple[str, str]]:
                 j += 1
             out.append(("redir", s[i:j]))
             i = j
-        elif c == "$" and s[i + 1:i + 2] in ("'", '"'):  # $'...' / $"...": the quote follows
+        elif c == "$" and s[i + 1:i + 2] == "'":  # $'...': a backslash escapes the quote
+            j = i + 2
+            while j < n and s[j] != "'":
+                j += 2 if s[j] == "\\" else 1
+            word.append(s[i + 2:min(j, n)])
+            started = True
+            i = j + 1
+        elif c == "$" and s[i + 1:i + 2] == '"':  # $"...": the quote follows
             i += 1
         elif c == "$" and s[i + 1:i + 2] == "(":
             end()
@@ -254,45 +273,45 @@ def _git(args: tuple[str, ...]) -> _Finding | None:
     return None
 
 
-def _analyze(argv: list[str] | tuple[str, ...], depth: int) -> _Finding | None:
-    """One simple command (no operators left)."""
+def _analyze(argv: list[str] | tuple[str, ...], depth: int, cwd: Path | None = None) -> list[_Finding]:
+    """Everything one simple command (no operators left) does that needs a question."""
     i = 0
     while i < len(argv) and (argv[i] in _KEYWORDS or _ASSIGN.match(argv[i])):
         i += 1
     if i >= len(argv):
-        return None
+        return []
     cmd, args = _cmd_name(argv[i]), tuple(argv[i + 1:])
     if cmd in _PRIVILEGE:
-        return _Finding("sudo", cmd, args)
+        return [_Finding("sudo", cmd, args)]
     if cmd == "command" and args and args[0] in ("-v", "-V"):
-        return None  # only looks the command up
+        return []  # only looks the command up
     if cmd == "env":
         for k, a in enumerate(args):
             if a in ("-S", "--split-string") and k + 1 < len(args):
-                return _scan(args[k + 1], depth + 1)
+                return _scan_all(args[k + 1], depth + 1, cwd)
             if a.startswith(("-S", "--split-string=")) and a not in ("-S", "--split-string"):
-                return _scan(a.split("=", 1)[1] if a.startswith("--") else a[2:], depth + 1)
+                return _scan_all(a.split("=", 1)[1] if a.startswith("--") else a[2:], depth + 1, cwd)
     if cmd in _SHELLS or cmd == "flock":  # the string after -c is a command line
         for k, a in enumerate(args[:-1]):
             if a == "--command" or (a.startswith("-") and not a.startswith("--") and "c" in a):
-                return _scan(args[k + 1], depth + 1)
+                return _scan_all(args[k + 1], depth + 1, cwd)
         if cmd in _SHELLS:
-            return None
+            return []
     if cmd in ("ssh", "watch"):  # they join their arguments into one shell command line
-        return _scan(" ".join(_unwrap(args, *_WRAPPERS[cmd])), depth + 1)
+        return _scan_all(" ".join(_unwrap(args, *_WRAPPERS[cmd])), depth + 1, cwd)
     if cmd in _WRAPPERS:
-        return _analyze(_unwrap(args, *_WRAPPERS[cmd]), depth)
+        return _analyze(_unwrap(args, *_WRAPPERS[cmd]), depth, cwd)
     if cmd == "eval":
-        return _scan(" ".join(args), depth + 1)
+        return _scan_all(" ".join(args), depth + 1, cwd)
     if cmd in _DELETE_COMMANDS or cmd == "mkfs" or cmd.startswith("mkfs."):
-        return _Finding("delete", cmd, args)
+        return [_Finding("delete", cmd, args)]
     if cmd == "gio" and args and args[0] in ("trash", "remove", "rm"):
-        return _Finding("delete", cmd, args)
+        return [_Finding("delete", cmd, args)]
     if cmd == "dd" and any(a.startswith("of=") for a in args):
-        return _Finding("delete", cmd, args)
+        return [_Finding("delete", cmd, args)]
     if cmd == "find":
         if "-delete" in args:
-            return _Finding("delete", cmd, args)
+            return [_Finding("delete", cmd, args)]
         for j, a in enumerate(args):
             if a in ("-exec", "-execdir", "-ok", "-okdir"):
                 sub: list[str] = []
@@ -300,43 +319,138 @@ def _analyze(argv: list[str] | tuple[str, ...], depth: int) -> _Finding | None:
                     if b in (";", "+"):
                         break
                     sub.append(b)
-                found = _analyze(sub, depth)
+                found = _analyze(sub, depth, cwd)
                 if found:
-                    return _Finding("delete", cmd, args) if found.kind == "delete" else found
-        return None
+                    return [_Finding("delete", cmd, args) if f.kind == "delete" else f for f in found]
+        return []
     if cmd == "git":
-        return _git(args)
-    return None
+        found_git = _git(args)
+        return [found_git] if found_git else []
+    return []
 
 
-def _scan(command: str, depth: int = 0) -> _Finding | None:
-    """The first thing in ``command`` that needs a spoken confirmation, or None."""
+# ---- the allow list and config.toml: never edited without a question ----
+
+def _base(word: str) -> str:
+    return word.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
+_CONFIG_WRITER_WORDS = ("update_config", "lalein.core.config", "allowlist")
+
+
+def _edits_allow_list(words: Sequence[str]) -> bool:
+    """``laleinctl allow add`` however it is reached (path, .exe, env, uv run), or code that
+    calls the config writers."""
+    if any(any(name in w.lower() for name in _CONFIG_WRITER_WORDS) for w in words):
+        return True
+    for k, w in enumerate(words[:-2]):
+        # a Windows path is mangled by _lex (its backslashes are escapes), so only the end is compared
+        if w.lower().removesuffix(".exe").endswith(("laleinctl", "lalein.ui.ctl")) and words[k + 1:k + 3] == ["allow", "add"]:
+            return True
+    return False
+
+
+_GLOB = re.compile(r"[*?\[{]")
+_FILE_WRITERS = frozenset(("tee cp mv install ln truncate dd rsync patch ed ex vi vim nvim nano emacs sponge "
+                           "ruby python python3 node perl php lua deno bun curl wget unzip tar gzip gunzip bzip2 xz "
+                           "zip 7z").split()) | _DELETE_COMMANDS
+_GIT_WRITES = frozenset("checkout restore switch reset stash apply am merge pull rebase cherry-pick mv rm clean "
+                        "revert checkout-index".split())
+_INPLACE = frozenset("sed perl ruby awk gawk".split())
+
+
+def _config_file() -> Path:
+    return platform.config_dir() / "config.toml"
+
+
+def _norm(path: Path | str) -> str:
+    return os.path.normcase(str(path)).lower()
+
+
+def _glob_may_be_config(pattern: str, same_dir: bool) -> bool:
+    """Could the glob expand to config.toml? In its own directory any match counts; elsewhere (the
+    directory may be mangled, e.g. an unquoted Windows path) it needs enough literal text to not
+    be every ``*``. A prefix up to a glob-free character is ignored, for the same mangled path."""
+    name, pat = _config_file().name.lower(), pattern.lower()
+    if not same_dir and len(re.sub(r"[*?\[\]{}]", "", pat)) < 4:
+        return False
+    return any(fnmatchcase(name, pat[k:]) for k in range(len(pat)) if k == 0 or not _GLOB.match(pat[k]))
+
+
+def _is_config(word: str, cwd: Path | None = None) -> bool:
+    """The user's config.toml (also through ``~``, a symlink or a relative path), any file called
+    that, or a glob that could expand to it. Case is ignored: a Mac or Windows disk does."""
+    if not word:
+        return False
+    if _base(word).lower().endswith("config.toml"):
+        return True
+    target = _config_file()
+    try:
+        expanded = Path(word).expanduser()
+        if _norm(expanded) == _norm(target):
+            return True
+        pattern = re.sub(r"\{[^}]*\}", "*", _base(word))
+        if _GLOB.search(pattern):
+            return _glob_may_be_config(pattern, _norm(expanded.parent) == _norm(target.parent))
+        if cwd is not None and not expanded.is_absolute():
+            expanded = cwd / expanded
+        return _norm(expanded.resolve()) == _norm(target.resolve())
+    except (OSError, ValueError, RuntimeError):  # not a path (a ~user that does not exist, a NUL, a loop)
+        return False
+
+
+def _writes_config(words: Sequence[str], cwd: Path | None) -> bool:
+    """A write-type command with config.toml among its words (reading it is fine)."""
+    if not any(_is_config(w, cwd) or "config.toml" in w.lower() for w in words):
+        return False
+    names = {_cmd_name(w) for w in words}
+    if names & _FILE_WRITERS:
+        return True
+    if "git" in names and names & _GIT_WRITES:
+        return True
+    if names & _INPLACE:
+        return any(w == "inplace" or w == "--in-place" or w.startswith("--in-place=")
+                   or (w.startswith("-") and not w.startswith("--") and "i" in w) for w in words)
+    return False
+
+
+def _flags(words: Sequence[str], cwd: Path | None) -> list[_Finding]:
+    out = []
+    if _edits_allow_list(words):
+        out.append(_Finding("allow_edit", "laleinctl"))
+    if _writes_config(words, cwd):
+        out.append(_Finding("config_write", "config.toml"))
+    return out
+
+
+def _scan_all(command: str, depth: int = 0, cwd: Path | None = None) -> list[_Finding]:
+    """Everything in ``command`` that needs a spoken confirmation, in order."""
     if depth > _MAX_DEPTH:
-        return _Finding("unknown", "")
+        return [_Finding("unknown", "")]
+    found: list[_Finding] = []
     segments: list[list[str]] = [[]]
-    redirect_target = False
+    redirect: str | None = None
     for kind, text in _lex(command):
         if kind == "op":
             segments.append([])
-            redirect_target = False
+            redirect = None
             continue
         if kind == "redir":
-            redirect_target = True
+            redirect = text
             continue
         if kind == "sub":  # "$(...)" or "`...`" inside double quotes
-            found = _scan(text, depth + 1)
-            if found:
-                return found
+            found += _scan_all(text, depth + 1, cwd)
             continue
-        if redirect_target:  # "> file" writes a file; that is not deleting
-            redirect_target = False
+        if redirect is not None:  # "> file" writes a file; that is not deleting, but config.toml is special
+            if ">" in redirect and _is_config(text, cwd):
+                found.append(_Finding("config_write", "config.toml"))
+            redirect = None
             continue
         segments[-1].append(text)
     for seg in segments:
-        found = _analyze(seg, depth)
-        if found:
-            return found
-    return None
+        found += _analyze(seg, depth, cwd)
+        found += _flags(seg, cwd)
+    return found
 
 
 # ---- MCP tools: classified by the verbs in the tool's own name ----
@@ -400,18 +514,45 @@ _OUTWARD_BUILTINS = frozenset({"RemoteTrigger", "PushNotification"})
 _DELETING_BUILTINS = frozenset({"Artifact", "ArtifactData"})  # only their action "delete"
 
 
-def needs_confirmation(tool: str, input: dict, repo_root: Path | None = None) -> bool:
-    """True if this call must be confirmed by voice. ``repo_root`` is no longer used."""
+def _single_command(command: str) -> str | None:
+    """The words of ``command`` joined by one space when it is one simple command, else None."""
+    tokens = _lex(command)
+    if "$'" in command or not tokens or any(kind != "w" for kind, _ in tokens):  # $'..': not read as a whole
+        return None
+    return " ".join(f'"{text}"' if re.search(r"\s", text) else text for _, text in tokens)
+
+
+def needs_confirmation(tool: str, input: dict, repo_root: Path | None = None,
+                       allow: Sequence[str] | None = None) -> bool:
+    """True if this call must be confirmed by voice. ``allow`` is the ``[confirm] allow`` list.
+    ``repo_root`` is the session's working directory, where a relative path in a command starts.
+
+    The protection of config.toml and the allow list in shell commands is best effort: it reads
+    the words of the command, so a path built at run time or hidden in a script gets through."""
     if not isinstance(input, dict):
         input = {}
+    allow = allow or ()
+    command = input.get("command") if tool in ("Bash", "Monitor") else None
+    if tool in _FILE_WRITE_TOOLS:
+        path = input.get(_FILE_WRITE_TOOLS[tool]) or input.get("file_path")
+        if isinstance(path, str) and _is_config(path, repo_root):
+            return True
+    found = _scan_all(command, 0, repo_root) if isinstance(command, str) else []
+    if any(f.kind in _ALWAYS_ASK for f in found):
+        return True
+    if tool == "Bash" and isinstance(command, str):
+        single = _single_command(command)
+        if single is not None and allowlist.matches_bash(single, allow):
+            return False
+    elif allowlist.matches_tool(tool, allow):
+        return False
     mcp = _mcp_parts(tool)
     if mcp is not None:
         return _mcp_category(*mcp) is not None
     if tool.startswith("mcp__"):
         return True  # malformed MCP name: cannot tell what it does
     if tool in ("Bash", "Monitor"):
-        cmd = input.get("command")
-        return isinstance(cmd, str) and _scan(cmd) is not None
+        return bool(found)
     if tool in _OUTWARD_BUILTINS:
         return True
     if tool in _DELETING_BUILTINS:
@@ -578,7 +719,8 @@ def _targets(args: tuple[str, ...], skip_values: tuple[str, ...] = ()) -> list[s
 
 
 def _describe_bash(command: str) -> str:
-    f = _scan(command)
+    found = _scan_all(command)
+    f = next((x for x in found if x.kind in _ALWAYS_ASK), found[0] if found else None)
     if f is None or f.kind == "unknown":
         cmd = command.strip()
         head = _clean(Path(cmd.split()[0]).name) if cmd else ""
@@ -588,6 +730,10 @@ def _describe_bash(command: str) -> str:
         return f"{f.cmd} で {what} を実行するけど、いい？" if what else f"{f.cmd} でコマンドを実行するけど、いい？"
     if f.kind == "force_push":
         return "強制プッシュするけど、いい？"
+    if f.kind == "allow_edit":
+        return "許可リストに足すけど、いい？"
+    if f.kind == "config_write":
+        return "設定ファイルを書き換えるけど、いい？"
     if f.cmd == "git":
         if f.sub == "clean":
             return "git clean で管理していないファイルを消すけど、いい？"

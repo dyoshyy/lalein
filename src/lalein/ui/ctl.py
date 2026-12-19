@@ -28,6 +28,10 @@ it) also starts it, or brings back the running one. On Windows and macOS, where 
 whether it runs, ``toggle`` starts one that is not running instead of hiding it
 (``spawn_character_toggle``: the tray's and menu bar's item).
 
+``allow add|list|remove <pattern>`` edits ``[confirm] allow`` in config.toml (tool calls that
+run without a spoken question, see ``lalein.core.allowlist``). It does not talk to the daemon,
+which reads the list again on every tool call. ``add`` is itself always confirmed by voice.
+
 ``window [name]`` toggles a terminal window (``lalein.ui.desktop`` picks how: Hyprland by
 window class, macOS Terminal/iTerm2, or any Linux terminal). ``WINDOWS`` lists the known ones
 (``watch`` runs ``laleinctl watch``, ``settings`` runs ``laleinctl settings``); the
@@ -47,13 +51,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from lalein.core import i18n, platform, transport
+from lalein.core import allowlist, config, i18n, platform, transport
 from lalein.core.control import COMMANDS, request, socket_path, status_label
 from lalein.ui import desktop
 
 USAGE = ("laleinctl toggle|pause|resume|status|debug|get|bar|watch|settings"
          "|set speed|pitch|intonation|speaker|model|mic|language <value>|window [watch|settings]|character [state [look]]"
-         "|character hide|show|toggle|restart|avatar <look>|monitor <connector>|show [file.html]|board")
+         "|character hide|show|toggle|restart|avatar <look>|monitor <connector>|show [file.html]|board"
+         "|allow add <pattern>|allow remove <pattern>|allow list")
 TEXT = {
     "usage": {"ja": "使い方: {usage}", "en": "usage: {usage}"},
     "tooltip": {"ja": "ラレイン: {state} — クリック: 会話、右クリック: 設定、{hotkey}: 一時停止/再開",
@@ -79,6 +84,11 @@ TEXT = {
     "unknown_window": {"ja": "知らないウィンドウです: {name!r}（{names} のどれか）",
                        "en": "unknown window: {name!r} (use {names})"},
     "not_found": {"ja": "laleinctl character: {path} がありません", "en": "laleinctl character: {path} not found"},
+    "allow.bad": {"ja": "許可リストに入れられません: {why}", "en": "cannot allow that: {why}"},
+    "allow.missing": {"ja": "許可リストにありません: {pattern}", "en": "not in the allow list: {pattern}"},
+    "allow.config": {"ja": "config.toml を書き換えられません: {why}", "en": "cannot update config.toml: {why}"},
+    "allow.wildcard": {"ja": "ワイルドカードは、名前が合うツールすべてを許可します（削除や送信も含む）",
+                       "en": "a wildcard allows every tool whose name fits, deleting and sending ones included"},
     "unknown_avatar": {"ja": "知らない見た目です: {name!r}（{names} のどれか）",
                        "en": "unknown look: {name!r} (use {names})"},
 }
@@ -546,6 +556,38 @@ def _character_prefs(args: list[str], launch: Callable[[], int] = lambda: _chara
     return None
 
 
+def _allow(args: list[str]) -> int:
+    """``allow add|remove <pattern>`` / ``allow list``: the list in config.toml, one JSON line out."""
+    path = config.CONFIG_PATH
+    current = list(config.load_allow(path))
+    if args == ["list"]:
+        resp: dict = {"allow": current}
+    elif len(args) == 2 and args[0] in ("add", "remove"):
+        pattern = args[1]
+        if args[0] == "add" and (why := allowlist.problem(pattern)):
+            resp = {"error": t("allow.bad", why=why)}
+        elif args[0] == "remove" and pattern not in current:
+            resp = {"error": t("allow.missing", pattern=pattern)}
+        else:
+            if args[0] == "add":
+                new = current if pattern in current else [*current, pattern]
+            else:
+                new = [p for p in current if p != pattern]
+            try:
+                if new != current:
+                    config.update_config_table("confirm", "allow", new, path)
+                resp = {"allow": new}
+                if args[0] == "add" and allowlist.wildcard_note(pattern):
+                    resp["note"] = t("allow.wildcard")
+            except (OSError, ValueError) as e:  # a broken config.toml is left as it is
+                resp = {"error": t("allow.config", why=e)}
+    else:
+        print(t("usage", usage=USAGE), file=sys.stderr)
+        return 2
+    print(json.dumps(resp, ensure_ascii=False))
+    return 2 if "error" in resp else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args == ["watch"]:
@@ -569,6 +611,8 @@ def main(argv: list[str] | None = None) -> int:
         from lalein.ui import board
 
         return board.main(args[1:])
+    if args[:1] == ["allow"]:
+        return _allow(args[1:])
     if args[:1] == ["window"] and len(args) <= 2:
         return open_window(args[1] if len(args) == 2 else "watch")
     if args[:1] == ["set"] and len(args) == 3:

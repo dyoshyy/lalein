@@ -5,6 +5,11 @@ rewriting the file: a top-level ``key = value`` line is replaced in place, a mis
 added after the last top-level line (before the first ``[table]``), ``None`` removes the
 line. Comments, other keys, unknown keys and tables are kept as they are. The result is
 checked with ``tomllib`` before it atomically replaces the file.
+
+``[confirm] allow`` (tool calls that run without a spoken question, see ``lalein.core.allowlist``)
+is read by ``load_allow`` on every call and re-parsed only when the file changed, so an edit
+applies at once; a bad value or file means no allow list, never a crash and never less asking.
+``update_config_table`` writes a key inside a table.
 """
 
 import json
@@ -18,7 +23,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal, get_args
 
-from lalein.core import platform
+from lalein.core import allowlist, platform
 
 log = logging.getLogger(__name__)
 
@@ -275,6 +280,8 @@ def _toml_value(value: Any) -> str:
         return repr(value)
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)  # a valid TOML basic string
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
     raise TypeError(f"unsupported config value: {value!r}")
 
 
@@ -311,6 +318,87 @@ def update_config(updates: dict[str, Any], path: Path = CONFIG_PATH) -> None:
     for key, value in updates.items():
         if data.get(key) != value:
             raise ValueError(f"could not write {key} to {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(out, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+_allow_cache: dict[Path, tuple[tuple[int, int], tuple[str, ...]]] = {}
+
+
+def _parse_allow(path: Path) -> tuple[str, ...]:
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:  # a broken file asks more, it does not fail the daemon
+        log.warning("config: cannot read the allow list from %s (%s); allowing nothing", path, e)
+        return ()
+    table = data.get("confirm")
+    if table is None:
+        return ()
+    raw = table.get("allow") if isinstance(table, dict) else None
+    if not isinstance(raw, list):
+        log.warning("config: [confirm] allow must be a list of strings; allowing nothing")
+        return ()
+    kept = []
+    for item in raw:
+        why = "not a string" if not isinstance(item, str) else allowlist.problem(item)
+        if why:
+            log.warning("config: ignoring allow entry %r (%s)", item, why)
+        else:
+            kept.append(item)
+    return tuple(kept)
+
+
+def load_allow(path: Path = CONFIG_PATH) -> tuple[str, ...]:
+    """The ``[confirm] allow`` patterns, () when there are none or the file cannot be used."""
+    try:
+        st = path.stat()
+    except OSError:
+        _allow_cache.pop(path, None)
+        return ()
+    sig = (st.st_mtime_ns, st.st_size)
+    cached = _allow_cache.get(path)
+    if cached is None or cached[0] != sig:
+        cached = _allow_cache[path] = (sig, _parse_allow(path))
+    return cached[1]
+
+
+def update_config_table(table: str, key: str, value: list[str], path: Path = CONFIG_PATH) -> None:
+    """Set ``key = value`` inside ``[table]`` (added at the end when missing), keeping the rest of the file."""
+    if path == CONFIG_PATH:
+        migrate_legacy_config(path)
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    tomllib.loads(text)  # a broken file is left alone
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    new = f"{key} = {_toml_value(value)}\n"
+    header = re.compile(rf"^\s*\[\s*{re.escape(table)}\s*\]\s*(#.*)?$")
+    start = next((i for i, line in enumerate(lines) if header.match(line.rstrip("\n"))), None)
+    if start is None:
+        if lines and lines[-1].strip():
+            lines.append("\n")
+        lines += [f"[{table}]\n", new]
+    else:
+        end = next((i for i in range(start + 1, len(lines)) if _TABLE.match(lines[i])), len(lines))
+        pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
+        at = next((i for i in range(start + 1, end) if pattern.match(lines[i])), None)
+        if at is None:
+            last = max((i for i in range(start + 1, end) if lines[i].strip()), default=start)
+            lines.insert(last + 1, new)
+        else:
+            stop = at  # a multi-line array runs until the lines parse on their own
+            while stop < end:
+                try:
+                    tomllib.loads("".join(lines[at:stop + 1]))
+                    break
+                except ValueError:
+                    stop += 1
+            lines[at:stop + 1] = [new]
+    out = "".join(lines)
+    if tomllib.loads(out).get(table, {}).get(key) != value:
+        raise ValueError(f"could not write {table}.{key} to {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_text(out, encoding="utf-8")

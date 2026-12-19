@@ -518,3 +518,42 @@ def test_failed_turn_log_has_no_result_text(caplog):
     msgs = " | ".join(r.getMessage() for r in caplog.records)
     assert "Claude turn failed" in msgs and "error_during_execution" in msgs
     assert "秘密" not in msgs
+
+
+# ---- the allow list in _can_use_tool ----
+
+def _ask(brain, tool, inp):
+    import asyncio
+
+    async def go():
+        task = asyncio.ensure_future(brain._can_use_tool(tool, inp, None))
+        await asyncio.sleep(0)
+        if not brain._queue.empty():
+            ev = brain._queue.get_nowait()
+            ev.decide(False)
+        return await task
+
+    return asyncio.run(go())
+
+
+def test_can_use_tool_reads_allow_each_call():
+    from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny
+
+    patterns = []
+    brain = ClaudeBrain(Path("/w"), client_factory=FakeClient, allow=lambda: tuple(patterns))
+    sql = {"query": "x"}
+    assert isinstance(_ask(brain, "mcp__Neon__run_sql", sql), PermissionResultDeny)
+    patterns.append("mcp__Neon__run_sql")
+    assert isinstance(_ask(brain, "mcp__Neon__run_sql", sql), PermissionResultAllow)
+    patterns.clear()
+    assert isinstance(_ask(brain, "mcp__Neon__run_sql", sql), PermissionResultDeny)
+
+
+def test_can_use_tool_allow_read_failure_asks():
+    from claude_agent_sdk.types import PermissionResultDeny
+
+    def broken():
+        raise OSError("unreadable")
+
+    brain = ClaudeBrain(Path("/w"), client_factory=FakeClient, allow=broken)
+    assert isinstance(_ask(brain, "mcp__Neon__run_sql", {}), PermissionResultDeny)

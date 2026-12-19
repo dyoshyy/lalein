@@ -17,7 +17,7 @@ import os
 import re
 import shutil
 import sys
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib import resources
@@ -229,6 +229,7 @@ class ClaudeBrain:
         prompt_path: Path = VOICE_PROMPT,
         model: str | None = None,
         instructions: Callable[[], str] | None = None,
+        allow: Callable[[], Sequence[str]] | None = None,
     ) -> None:
         self.cwd = cwd
         self.add_dirs = list(add_dirs or [])
@@ -239,6 +240,8 @@ class ClaudeBrain:
         # the appended system prompt, built when a session starts (lalein.assistant.harness);
         # None: the file at prompt_path as it is
         self._instructions = instructions
+        # the [confirm] allow patterns, asked again on every tool call so an edit applies at once
+        self._allow = allow
         self._queue: asyncio.Queue[BrainEvent] = asyncio.Queue()
         self._client: Any = None
         self._reader: asyncio.Task | None = None
@@ -377,8 +380,8 @@ class ClaudeBrain:
         self, tool: str, input: dict, context: ToolPermissionContext
     ) -> PermissionResultAllow | PermissionResultDeny:
         try:
-            ask = needs_confirmation(tool, input, self.cwd)
-        except Exception:  # odd input (e.g. a NUL in a path): ask rather than run
+            ask = needs_confirmation(tool, input, self.cwd, self._allow() if self._allow else None)
+        except Exception:  # odd input (a NUL in a path) or an unreadable allow list: ask rather than run
             log.exception("confirmation check failed for %s; asking", tool)
             ask = True
         if not ask:
