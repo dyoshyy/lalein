@@ -25,12 +25,14 @@ the terminal prints the URL. `setup --cli` asks the same questions in the termin
 | `knowledge_dir` | a notes folder given to Claude as an extra directory. Default: none |
 | `model` | `sonnet` (default), `opus` or `haiku` |
 | `speed` | voice speed, 0.8–2.0 (default 1.2) |
+| `pitch` | voice pitch, -0.15–0.15 (default 0; higher is a higher voice) |
+| `intonation` | voice liveliness, 0.5–1.5 (default 1; lower is flatter) |
 | `speaker_id` | VOICEVOX style id; audition with `lalein voices` |
 | `mic_device` | input device name or PortAudio index. Default: the OS default |
 | `duplex` | `auto` (default), `full` (barge-in) or `half` (mic ignored while she speaks). `auto` = half on Mac built-in speakers and on Windows without headphones |
 | `language` | display language `ja` / `en`. Default: the OS's |
 
-Comments and unknown keys are kept when the tool edits the file. `laleinctl get` / `set speed|speaker|model|mic|language <value>` changes them live.
+Comments and unknown keys are kept when the tool edits the file. `laleinctl get` / `set speed|pitch|intonation|speaker|model|mic|language <value>` changes them live.
 
 ### Tool calls without the spoken question
 

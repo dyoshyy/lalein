@@ -1439,3 +1439,13 @@ def test_stuck_audio_stops_the_daemon_once_and_arms_a_hard_exit():
     assert t.daemon and t.started and t.after == HARD_EXIT_S
     t.fn(*t.args)  # the clean shutdown hung too
     assert exits == [EXIT_AUDIO_STUCK] and guard.exit_code == EXIT_AUDIO_STUCK != 0
+
+
+def test_make_voicevox_wires_the_config_voice_tone():
+    from lalein.assistant.daemon import make_voicevox
+    from lalein.core.config import Config
+
+    vv = make_voicevox(Config(speaker_id=5, speed=1.4, pitch=0.1, intonation=1.3))
+    assert (vv.speaker_id, vv.speed, vv.pitch, vv.intonation) == (5, 1.4, 0.1, 1.3)
+    vv = make_voicevox(Config())
+    assert (vv.speaker_id, vv.pitch, vv.intonation) == (0, 0.0, 1.0)

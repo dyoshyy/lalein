@@ -1,7 +1,7 @@
 """`laleinctl toggle|pause|resume|status|get|set|bar|watch|window|settings` — talk to the daemon.
 
 ``debug`` prints where the ears are (see ``lalein.core.control``); ``get`` prints the status
-and the live settings; ``set speed|speaker|model|mic <value>`` changes one (live, and in
+and the live settings; ``set speed|pitch|intonation|speaker|model|mic <value>`` changes one (live, and in
 config.toml; see ``lalein.core.control``). ``settings`` runs the settings TUI
 (``lalein.ui.settings_app``, imported only then: the bar's ``laleinctl bar`` stays light).
 
@@ -56,7 +56,7 @@ from lalein.core.control import COMMANDS, request, socket_path, status_label
 from lalein.ui import desktop
 
 USAGE = ("laleinctl toggle|pause|resume|status|debug|get|bar|watch|settings"
-         "|set speed|speaker|model|mic|language <value>|window [watch|settings]|character [state [look]]"
+         "|set speed|pitch|intonation|speaker|model|mic|language <value>|window [watch|settings]|character [state [look]]"
          "|character hide|show|toggle|restart|avatar <look>|monitor <connector>|show [file.html]|board"
          "|allow add <pattern>|allow remove <pattern>|allow list")
 TEXT = {
