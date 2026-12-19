@@ -187,3 +187,13 @@ def test_sherpa_transcriber_pads_k2_and_returns_the_text(monkeypatch):
     sv = stt.SherpaTranscriber("sensevoice")
     sv.transcribe(np.ones(1600, np.float32))
     assert len(seen["audio"]) == 1600
+
+
+def test_sherpa_failure_other_than_import_falls_back_to_whisper(monkeypatch, caplog):
+    def offline(backend):
+        raise OSError("cannot reach huggingface.co")
+
+    monkeypatch.setattr(stt, "Transcriber", lambda **kw: "whisper")
+    monkeypatch.setattr(stt, "SherpaTranscriber", offline)
+    assert stt.make_transcriber("linux", backend="reazonspeech") == "whisper"
+    assert "cannot reach huggingface.co" in caplog.text

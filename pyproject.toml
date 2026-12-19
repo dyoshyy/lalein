@@ -32,7 +32,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # a non-Whisper speech recognizer (stt_backend = "reazonspeech" or "sensevoice" in config.toml)
-sherpa = ["sherpa-onnx>=1.12"]
+sherpa = ["huggingface-hub", "sherpa-onnx>=1.12,<3"]
 
 [project.scripts]
 lalein = "lalein.cli:main"

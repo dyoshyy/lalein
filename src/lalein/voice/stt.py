@@ -165,9 +165,8 @@ SHERPA_THREADS = 4
 
 
 class SherpaTranscriber:
-    """ReazonSpeech k2 or SenseVoice through sherpa-onnx (CPU, int8). Both decode without
-    Whisper's autoregressive text model, so silence and noise give a character or nothing
-    rather than a stock phrase."""
+    """ReazonSpeech k2 or SenseVoice through sherpa-onnx (CPU, int8). On silence and noise they
+    returned 1 to 5 characters in tests (SenseVoice always the same one), not a stock phrase."""
 
     def __init__(self, backend: str) -> None:
         import sherpa_onnx
@@ -205,6 +204,8 @@ def make_transcriber(system: str | None = None, backend: str = "whisper"):
         except ImportError:
             log.error("stt_backend %r needs sherpa-onnx (install lalein[sherpa]); using Whisper",
                       backend)
+        except Exception as e:  # noqa: BLE001 -- offline, a bad download: Whisper still works
+            log.error("stt_backend %r failed to load (%s); using Whisper", backend, e)
     sys_ = system or _system()
     if sys_ == "mac":
         return MlxTranscriber()

@@ -60,7 +60,8 @@ class Config:
     # (what Lalein *says* follows the language you speak, not this)
     language: str | None = None
     # speech recognizer: "whisper" (the default), or "reazonspeech" / "sensevoice" (run by
-    # sherpa-onnx; needs `uv tool install "lalein[sherpa]"`, else Whisper is used)
+    # sherpa-onnx; needs `uv tool install "lalein[sherpa]"`, else Whisper is used).
+    # reazonspeech hears Japanese only and writes no punctuation; sensevoice is fixed to ja too
     stt_backend: str = "whisper"
 
 
