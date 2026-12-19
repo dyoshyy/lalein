@@ -300,6 +300,11 @@ def test_load_allow_drops_bad_entries_and_bare_shell_patterns(tmp_path):
     assert load_allow(p) == ("a__b", "Bash:ls *")
 
 
+def test_load_allow_drops_allow_everything_patterns(tmp_path):
+    p = write(tmp_path, '[confirm]\nallow = ["*", "Bash:*", "mcp__*", "mcp__Neon__*"]\n')
+    assert load_allow(p) == ("mcp__Neon__*",)
+
+
 def test_load_allow_broken_toml_is_empty_and_does_not_raise(tmp_path):
     assert load_allow(write(tmp_path, "[confirm\nallow = [")) == ()
 

@@ -524,6 +524,11 @@ def allowed(tool: str, inp: dict, *patterns: str) -> bool:
     return not needs_confirmation(tool, inp, R, allow=patterns)
 
 
+# Specific patterns standing in for "allow everything" (which the allow list itself refuses).
+EVERYTHING = tuple(f"Bash:{c} *" for c in ("sudo doas bash env eval git echo sed perl cp mv python3 cat curl wget tar "
+                                           "tee uv laleinctl rm /home/a/.local/bin/laleinctl C:Users*").split())
+
+
 def allowed_bash(cmd: str, *patterns: str) -> bool:
     return allowed("Bash", {"command": cmd}, *patterns)
 
@@ -610,7 +615,7 @@ def test_allow_bash_line_continuation_cannot_bypass():
     "sudo git push origin main",
 ])
 def test_allow_never_skips_sudo(cmd):
-    assert not allowed_bash(cmd, "Bash:*")
+    assert not allowed_bash(cmd, *EVERYTHING)
 
 
 @pytest.mark.parametrize("cmd", [
@@ -623,14 +628,14 @@ def test_allow_never_skips_sudo(cmd):
     "git push --mirror",
 ])
 def test_allow_never_skips_force_push(cmd):
-    assert not allowed_bash(cmd, "Bash:*", "Bash:git *")
+    assert not allowed_bash(cmd, *EVERYTHING)
 
 
 def test_allow_never_skips_unknown_depth():
     deep = "echo hi"
     for _ in range(12):
         deep = f"eval '{deep}'"
-    assert not allowed_bash(deep, "Bash:*")
+    assert not allowed_bash(deep, *EVERYTHING)
 
 
 @pytest.mark.parametrize("cmd", [
@@ -642,7 +647,7 @@ def test_allow_never_skips_unknown_depth():
     "uv run laleinctl allow add x",
 ])
 def test_allow_never_skips_laleinctl_allow_add(cmd):
-    assert not allowed_bash(cmd, "Bash:*", "Bash:laleinctl *")
+    assert not allowed_bash(cmd, *EVERYTHING)
     assert needs_confirmation("Bash", {"command": cmd}, R)
 
 
@@ -672,7 +677,7 @@ def test_monitor_ignores_bash_patterns():
 
 
 def test_monitor_still_asks_for_sudo_even_with_patterns():
-    assert not allowed("Monitor", {"command": "sudo ls"}, "Bash:*")
+    assert not allowed("Monitor", {"command": "sudo ls"}, *EVERYTHING)
 
 
 def test_no_allow_keeps_existing_behavior():
@@ -705,7 +710,7 @@ def test_editing_config_toml_always_asks(cfg_dir):
     path = str(cfg_dir / "config.toml")
     for tool, key in (("Edit", "file_path"), ("Write", "file_path"), ("MultiEdit", "file_path")):
         assert needs_confirmation(tool, {key: path}, R)
-        assert needs_confirmation(tool, {key: path}, R, allow=[tool, "*"])
+        assert needs_confirmation(tool, {key: path}, R, allow=[tool, "*", "Edit*"])
     assert needs_confirmation("Edit", {"file_path": "~/.config/lalein/config.toml"}, R)
     assert not needs_confirmation("Edit", {"file_path": "/tmp/notes.md"}, R)
 
@@ -727,7 +732,7 @@ def test_editing_config_toml_always_asks(cfg_dir):
 def test_bash_that_writes_config_toml_always_asks(cfg_dir, cmd):
     cmd = cmd.format(p=cfg_dir / "config.toml", d=cfg_dir)
     assert needs_confirmation("Bash", {"command": cmd}, R)
-    assert needs_confirmation("Bash", {"command": cmd}, R, allow=["Bash:*"])
+    assert needs_confirmation("Bash", {"command": cmd}, R, allow=EVERYTHING)
     assert "設定" in describe_action("Bash", {"command": cmd})
 
 
@@ -740,3 +745,70 @@ def test_bash_that_writes_config_toml_always_asks(cfg_dir, cmd):
 ])
 def test_bash_that_only_reads_config_toml_does_not_ask(cfg_dir, cmd):
     assert not needs_confirmation("Bash", {"command": cmd.format(p=cfg_dir / "config.toml")}, R)
+
+
+# ---- review fixes ----
+
+@pytest.mark.parametrize("cmd", [
+    "rm $'\\'' ; sudo id ; echo $'\\''",
+    "rm $'\\'' ; git push -f origin x ; echo $'\\''",
+    "rm $'a\\'b'; sudo id",
+])
+def test_ansi_c_quote_cannot_hide_a_second_command(cmd):
+    assert needs_confirmation("Bash", {"command": cmd}, R)
+    assert not allowed_bash(cmd, "Bash:rm *")
+
+
+def test_ansi_c_quote_hiding_sudo_asks_without_an_allow_list_too():
+    assert bash("echo $'\\'' ; sudo id ; echo $'\\''")
+    assert not bash("echo $'a b' c")
+
+
+def test_ansi_c_quoted_command_is_never_covered_by_an_allow_pattern():
+    assert not allowed_bash("rm $'a b'", "Bash:rm *")
+    assert not allowed_bash("rm $'unterminated", "Bash:rm *")
+
+
+@pytest.mark.parametrize("cmd", [
+    "curl -o {p} http://example.invalid/c",
+    "wget -O {p} http://example.invalid/c",
+    "tar -xf a.tar -C {d} config.toml",
+    "unzip -o a.zip config.toml",
+    "git checkout HEAD -- {p}",
+    "git restore {p}",
+])
+def test_more_writers_of_config_toml_always_ask(cfg_dir, cmd):
+    cmd = cmd.format(p=cfg_dir / "config.toml", d=cfg_dir)
+    assert needs_confirmation("Bash", {"command": cmd}, R, allow=EVERYTHING)
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c \"from lalein.core.config import update_config_table as u; u('confirm','allow',['x'])\"",
+    "python3 -c 'import lalein.core.config as c; c.update_config({})'",
+    "python3 -c 'from lalein.core import allowlist'",
+])
+def test_python_calling_the_config_writers_is_an_allow_list_edit(cfg_dir, cmd):
+    assert needs_confirmation("Bash", {"command": cmd}, R, allow=EVERYTHING)
+    assert "許可" in describe_action("Bash", {"command": cmd})
+
+
+def test_config_toml_check_ignores_case(cfg_dir):
+    for name in ("CONFIG.TOML", "Config.Toml"):
+        assert needs_confirmation("Edit", {"file_path": str(cfg_dir / name)}, R)
+        assert needs_confirmation("Bash", {"command": f"echo x >> {cfg_dir / name}"}, R)
+
+
+def test_symlink_to_config_toml_counts_as_config_toml(cfg_dir, tmp_path):
+    (cfg_dir / "config.toml").write_text("x = 1\n", encoding="utf-8")
+    link = tmp_path / "innocent"
+    link.symlink_to(cfg_dir / "config.toml")
+    for cmd in (f"echo x >> {link}", f"tee {link}", f"cp /tmp/n {link}", "echo x >> innocent"):
+        assert needs_confirmation("Bash", {"command": cmd}, tmp_path, allow=EVERYTHING), cmd
+    assert needs_confirmation("Edit", {"file_path": str(link)}, tmp_path)
+    assert not needs_confirmation("Bash", {"command": f"cat {link}"}, tmp_path)
+
+
+def test_a_word_with_spaces_does_not_match_a_pattern_without_quotes():
+    assert allowed_bash("rm a b", "Bash:rm a b")
+    assert not allowed_bash('rm "a b"', "Bash:rm a b")
+    assert allowed_bash('rm "a b"', 'Bash:rm "a b"')

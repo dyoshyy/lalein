@@ -2,7 +2,8 @@
 
 A pattern is either a tool name glob (``mcp__Neon__run_sql``, ``mcp__Neon__*``) or
 ``Bash:<glob>`` for a single shell command. Matching is case-sensitive ``fnmatch``.
-``Bash`` and ``Monitor`` alone would allow every shell command, so they are not patterns.
+``Bash`` and ``Monitor`` alone, and patterns that match everything (``*``, ``Bash:*``, ``mcp__*``),
+are not patterns: ``problem`` names why.
 """
 
 from collections.abc import Iterable
@@ -18,8 +19,13 @@ def problem(pattern: str) -> str | None:
         return "empty"
     if any(ord(c) < 32 or ord(c) == 127 for c in pattern):
         return "control character"
-    if pattern.strip() in _SHELL_TOOLS or not pattern.removeprefix(BASH_PREFIX).strip():
+    rest = pattern.removeprefix(BASH_PREFIX)
+    if pattern.strip() in _SHELL_TOOLS or not rest.strip():
         return "would allow every shell command"
+    if not rest.strip("*?[]! "):
+        return "matches everything"
+    if rest.startswith("mcp__") and not rest.removeprefix("mcp__").strip("*?[]! "):
+        return "matches every MCP tool"
     return None
 
 

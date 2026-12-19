@@ -630,7 +630,7 @@ def test_allow_remove_missing_returns_error(cfg, capsys):
     assert code == 2 and "error" in resp
 
 
-@pytest.mark.parametrize("pattern", ["", "  ", "a\nb", "a\x00b", "Bash:", "Bash", "Monitor"])
+@pytest.mark.parametrize("pattern", ["", "  ", "a\nb", "a\x00b", "Bash:", "Bash", "Monitor", "*", "Bash:*", "Bash:**", "mcp__*", "?", "Bash:* *"])
 def test_allow_add_rejects_empty_or_control_chars(cfg, capsys, pattern):
     code, resp = allow(capsys, "add", pattern)
     assert code == 2 and "error" in resp
