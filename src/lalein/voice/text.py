@@ -62,7 +62,7 @@ def is_silent(reply: str) -> bool:
     return reply.strip() == SILENT_TOKEN
 
 
-_HALLUCINATIONS = frozenset(
+HALLUCINATION_PHRASES = frozenset(
     {
         "ご視聴ありがとうございました",
         "ご視聴ありがとうございます",
@@ -88,4 +88,4 @@ def _strip_punct(text: str) -> str:
 
 def is_hallucination(text: str) -> bool:
     core = _strip_punct(text)
-    return len(core) <= 1 or core in _HALLUCINATIONS
+    return len(core) <= 1 or core in HALLUCINATION_PHRASES

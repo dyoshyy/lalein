@@ -53,14 +53,14 @@ def test_summarize_no_segments_is_nothing_said():
 
 
 def test_transcription_of_plain_text_has_no_metrics():
-    t = Transcription.of("はい")
+    t = Transcription("はい")
     assert t.no_speech_prob is None and t.avg_logprob is None
 
 
 # ---- 1. phrases ----
 
 @pytest.mark.parametrize("t", ["ありがとうございました", "ありがとうございました。", "ごめん", "ごめん。",
-                               "ご視聴ありがとうございました"])
+                               "ご視聴ありがとうございました", "チャンネル登録お願いします", "字幕は自動生成されています"])
 def test_phrase_hallucinations_are_dropped(t):
     assert Rig().reject(tone(2), ok(t)) == "phrase"
 
@@ -81,8 +81,34 @@ def test_extra_phrases_from_config():
 
 
 def test_real_short_speech_is_kept():
-    for t in ["はい", "うん", "おやすみなさい", "よし、それでいくか。", "追記しといて"]:
+    for t in ["はい", "うん", "おやすみなさい", "よし、それでいくか。", "追記しといて",
+              "ありがとうございます", "ありがとう", "ごめんなさい", "すみません"]:
         assert Rig().reject(tone(2), ok(t)) is None, t
+
+
+def test_polite_words_drop_only_with_weak_evidence():
+    for t in ["ありがとうございます", "ごめんなさい", "すみません", "おやすみなさい"]:
+        assert Rig().reject(tone(2), ok(t, no_speech_prob=0.6)) == "phrase", t
+        assert Rig().reject(tone(2), ok(t, avg_logprob=-0.9)) == "phrase", t
+        assert Rig().reject(tone(2), ok(t, no_speech_prob=0.4, avg_logprob=-0.5)) is None, t
+
+
+def test_polite_words_without_metrics_are_kept():
+    assert Rig().reject(tone(2), Transcription("ありがとうございます")) is None
+
+
+def test_weak_evidence_thresholds_are_configurable():
+    r = Rig(weak_no_speech_prob=0.3)
+    assert r.reject(tone(2), ok("ごめんなさい", no_speech_prob=0.4)) == "phrase"
+    r = Rig(weak_avg_logprob=-0.3)
+    assert r.reject(tone(2), ok("ごめんなさい", avg_logprob=-0.4)) == "phrase"
+
+
+def test_strict_phrases_drops_polite_words_unconditionally():
+    r = Rig(strict_phrases=True)
+    for t in ["ありがとうございます", "ごめんなさい", "すみません"]:
+        assert r.reject(tone(2), Transcription(t)) == "phrase", t
+    assert r.reject(tone(2), ok("はい")) is None
 
 
 # ---- 2. segment metrics ----
@@ -102,7 +128,7 @@ def test_compression_ratio_cutoff():
 
 
 def test_missing_metrics_never_drop():
-    assert Rig().reject(tone(2), Transcription.of("明日の予定を教えて")) is None
+    assert Rig().reject(tone(2), Transcription("明日の予定を教えて")) is None
 
 
 def test_thresholds_are_configurable():
@@ -175,7 +201,7 @@ def test_stricter_confidence_while_speaking_and_just_after():
     r = Rig()
     r.tracker.started("今日の予定は十時から会議です")
     r.now += 2
-    assert r.reject(tone(2), ok("電気を消して", avg_logprob=-1.2)) == "low_confidence"
+    assert r.reject(tone(2), ok("電気を消して", avg_logprob=-1.2)) == "echo_low_confidence"
     r.tracker.ended()
     r.now += 6
     assert r.reject(tone(2), ok("電気を消して", avg_logprob=-1.2)) is None  # outside the tail
@@ -196,12 +222,100 @@ def test_echo_does_not_match_one_or_two_characters():
     assert r.reject(tone(2), ok("はい")) is None
 
 
+def test_barge_in_short_command_found_in_earlier_replies_is_kept():
+    r = Rig()
+    r.tracker.started("少し待ってください。止めてもいいですか")
+    r.now += 2
+    for cmd in ["止めて", "待って", "あとで"]:
+        assert r.reject(tone(2), ok(cmd)) is None, cmd
+
+
+def test_fragment_must_be_a_large_part_of_the_sentence_to_be_echo():
+    r = Rig()
+    r.tracker.started("今日の予定は十時から会議で、そのあと十二時に昼食です")
+    r.now += 2
+    assert r.reject(tone(2), ok("十二時に昼食")) is None  # a 6-char slice of a long sentence
+    assert r.reject(tone(2), ok("そのあと十二時に昼食です")) == "echo"
+
+
+def test_partial_overlap_of_a_long_utterance_keeps_normal_confidence():
+    r = Rig()
+    r.tracker.started("今日の予定は十時から会議です")
+    r.now += 1
+    r.tracker.ended()
+    r.now += 9  # the 10 s utterance began while it was still speaking, 1 s of 10 overlaps
+    long_ = ok("明日の午後に新しいプロジェクトの打ち合わせがあるので資料を準備して", avg_logprob=-1.2)
+    assert r.reject(tone(10), long_) is None
+    assert r.reject(tone(2), ok("電気を消して", avg_logprob=-1.2)) is None
+
+
+def test_overlap_threshold_is_configurable():
+    r = Rig(echo_min_overlap=0.05)
+    r.tracker.started("今日の予定は十時から会議です")
+    r.now += 1
+    r.tracker.ended()
+    r.now += 9
+    assert r.reject(tone(10), ok("電気を消して", avg_logprob=-1.2)) == "echo_low_confidence"
+
+
+def test_overlapping_speak_calls_keep_the_span_open_until_the_last_ends():
+    r = Rig()
+    r.tracker.started("あ")
+    r.tracker.started("い")
+    r.now += 1
+    r.tracker.ended()  # one of two ends: still speaking
+    r.now += 1
+    assert r.tracker.active_since(r.now - 0.5, tail_s=0.0)
+    r.tracker.ended()
+    r.now += 5
+    assert not r.tracker.active_since(r.now - 0.5, tail_s=0.0)
+
+
+def test_extra_ended_calls_are_harmless():
+    r = Rig()
+    r.tracker.ended()
+    r.tracker.started("あ")
+    r.tracker.ended()
+    r.tracker.ended()
+    r.now += 5
+    assert not r.tracker.active_since(r.now - 1, tail_s=0.0)
+
+
+def test_tracker_survives_concurrent_readers_and_writers():
+    import threading
+
+    tracker = SpeechTracker(clock=lambda: 0.0)
+    errors: list[BaseException] = []
+    stop = threading.Event()
+
+    def reader():
+        try:
+            while not stop.is_set():
+                tracker.active_since(-1.0, 1.0)
+                tracker.overlap_s(-1.0, 1.0)
+                tracker.recent_texts
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    ts = [threading.Thread(target=reader) for _ in range(3)]
+    for t in ts:
+        t.start()
+    for i in range(20000):
+        tracker.started(str(i))
+        tracker.ended()
+    stop.set()
+    for t in ts:
+        t.join()
+    assert errors == []
+
+
 def test_tracker_overlap_window():
     r = Rig()
     r.tracker.started("あ")
     r.now += 5
     r.tracker.ended()
     r.now += 10
+    assert r.tracker.overlap_s(r.now - 12, tail_s=0.0) == pytest.approx(2.0)
     assert r.tracker.active_since(r.now - 12, tail_s=1.0)  # spoke inside the utterance window
     assert not r.tracker.active_since(r.now - 3, tail_s=1.0)
 

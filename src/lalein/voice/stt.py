@@ -80,6 +80,9 @@ if sys.platform == "win32":
     add_cuda_dll_dirs()
 
 
+_SEGMENT_KEYS = ("text", "no_speech_prob", "avg_logprob", "compression_ratio")
+
+
 @dataclass(frozen=True)
 class Transcription:
     """What the recognizer heard, with Whisper's own opinion of it (None: the backend has none)."""
@@ -89,16 +92,13 @@ class Transcription:
     avg_logprob: float | None = None  # mean token log-probability; lower = guessing
     compression_ratio: float | None = None  # high = repeating itself
 
-    @classmethod
-    def of(cls, text: str) -> "Transcription":
-        return cls(text)
-
 
 def summarize_segments(segments: Iterable[Any]) -> Transcription:
-    """One ``Transcription`` from Whisper segments (``text``, ``no_speech_prob``, ``avg_logprob``,
+    """One ``Transcription`` from Whisper segments (objects or dicts with ``text``, ``no_speech_prob``, ``avg_logprob``,
     ``compression_ratio``). It blames little: no-speech only if *every* segment says so (the
     minimum), the repetition of the worst segment, the mean log-probability."""
-    segs = list(segments)
+    segs = [types.SimpleNamespace(**{k: s.get(k) for k in _SEGMENT_KEYS}) if isinstance(s, dict) else s
+            for s in segments]
     if not segs:
         return Transcription("", no_speech_prob=1.0)
 
@@ -155,15 +155,11 @@ class MlxTranscriber:
             language="ja",
             condition_on_previous_text=False,
         )
-        segs = [types.SimpleNamespace(**{k: s.get(k) for k in _SEGMENT_KEYS}) for s in result.get("segments") or []]
-        t = summarize_segments(segs)
+        t = summarize_segments(result.get("segments") or [])
         return Transcription(result["text"].strip(), t.no_speech_prob, t.avg_logprob, t.compression_ratio)
 
     def transcribe(self, audio: np.ndarray) -> str:
         return self.transcribe_detailed(audio).text
-
-
-_SEGMENT_KEYS = ("text", "no_speech_prob", "avg_logprob", "compression_ratio")
 
 
 def _cuda_device_count() -> int:

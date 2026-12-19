@@ -47,6 +47,14 @@ class SttFilterConfig:
     # most this many characters (punctuation and spaces not counted)
     phrase_max_chars: int = 24
     extra_phrases: tuple[str, ...] = ()
+    # Stock phrases that are only ever noise ("ありがとうございました", "ごめん", ご視聴/チャンネル登録/
+    # 字幕...) always go. Everyday words a person says to Lalein ("ありがとうございます",
+    # "ごめんなさい", "すみません", "おやすみなさい") go only with weak evidence: no_speech_prob above
+    # weak_no_speech_prob or avg_logprob below weak_avg_logprob (never when the backend gives no
+    # metrics). strict_phrases = true drops those unconditionally too.
+    strict_phrases: bool = False
+    weak_no_speech_prob: float = 0.5
+    weak_avg_logprob: float = -0.8
     # 2. Whisper segment metrics (omitted by a backend that has none: then never a reason to drop)
     no_speech_prob_max: float = 0.85  # above: every segment thought it was not speech
     avg_logprob_min: float = -1.5  # below: the model was guessing (Whisper's own cut is -1.0)
@@ -61,6 +69,9 @@ class SttFilterConfig:
     echo_tail_s: float = 1.5
     echo_similarity: float = 0.6
     echo_avg_logprob_min: float = -1.0
+    # the stricter avg_logprob applies only when speaking covered at least this share of the
+    # utterance (a long utterance that merely began over the tail of a reply is judged normally)
+    echo_min_overlap: float = 0.5
 
 
 def _stt_filter_config(data: dict[str, Any]) -> SttFilterConfig:
