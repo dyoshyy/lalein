@@ -30,10 +30,14 @@ class Voicevox:
         base_url: str = DEFAULT_URL,
         speaker_id: int = 0,
         speed: float = 1.0,
+        pitch: float = 0.0,
+        intonation: float = 1.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.speaker_id = speaker_id
         self.speed = speed  # audio_query speedScale; changed live by the settings window
+        self.pitch = pitch  # pitchScale, likewise
+        self.intonation = intonation  # intonationScale, likewise
         self._http = httpx.AsyncClient(base_url=base_url, timeout=60, transport=transport)
 
     async def version(self) -> str:
@@ -63,6 +67,8 @@ class Voicevox:
         q.raise_for_status()
         query = q.json()
         query["speedScale"] = self.speed if speed is None else speed
+        query["pitchScale"] = self.pitch
+        query["intonationScale"] = self.intonation
         s = await self._http.post("/synthesis", params={"speaker": sid}, json=query)
         s.raise_for_status()
         return wav_to_float32(s.content)

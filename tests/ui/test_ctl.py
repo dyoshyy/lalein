@@ -592,3 +592,14 @@ def test_spawn_character_runs_the_ctl_in_the_background(monkeypatch):
     ctl.spawn_character("show")
     ctl.spawn_character_toggle()
     assert seen == [["ctl", "character", "show"], ["ctl", "character", "toggle"]]
+
+
+def test_set_pitch_and_intonation_send_key_and_value(monkeypatch, capsys):
+    code, out, sent = run(monkeypatch, capsys, ["set", "pitch", "-0.1"], {"ok": True})
+    assert code == 0 and sent == ["set pitch -0.1"]
+    code, out, sent = run(monkeypatch, capsys, ["set", "intonation", "1.2"], {"ok": True})
+    assert code == 0 and sent == ["set intonation 1.2"]
+
+
+def test_usage_lists_pitch_and_intonation():
+    assert "pitch" in ctl.USAGE and "intonation" in ctl.USAGE

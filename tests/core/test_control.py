@@ -454,3 +454,10 @@ def test_status_label_follows_the_display_language():
     assert control.status_label({"state": "listening", "text": "Listening"}, "ja") == "聞き取り中"
     assert control.status_label({"state": "paused"}) == "一時停止中"  # the tests' display language
     assert control.status_label({"state": "newthing", "text": "New"}, "ja") == "New"
+
+
+async def test_set_pitch_and_intonation_go_to_the_settings():
+    t, s = Target(), FakeSettings()
+    await control.handle("set pitch -0.1", t, s)
+    await control.handle("set intonation 1.2", t, s)
+    assert s.calls == [("set", "pitch", "-0.1"), ("set", "intonation", "1.2")]

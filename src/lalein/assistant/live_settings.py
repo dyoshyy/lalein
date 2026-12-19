@@ -1,6 +1,8 @@
 """Settings the running daemon can change live (the settings window, ``laleinctl set``).
 
 - ``speed``: VOICEVOX ``speedScale`` for everything said from now on.
+- ``pitch`` (``pitchScale``, -0.15..0.15) and ``intonation`` (``intonationScale``, 0.5..1.5):
+  the same, for the voice's height and liveliness. Out of range is rejected, like speed.
 - ``speaker``: a VOICEVOX style id (checked against the engine's ``/speakers``). It replaces
   the startup 青山龍星 lookup for good (``TtsWatch.choose``), so a late lookup never undoes it.
 - ``model``: sonnet / opus / haiku for the *next* Claude session (the brain factory reads
@@ -43,10 +45,16 @@ from lalein.core.config import (
     CONFIG_PATH,
     LANGUAGES,
     MODELS,
+    INTONATION_MAX,
+    INTONATION_MIN,
+    PITCH_MAX,
+    PITCH_MIN,
     SPEED_MAX,
     SPEED_MIN,
     Config,
     update_config,
+    valid_intonation,
+    valid_pitch,
     valid_speed,
 )
 from lalein.voice.mics import parse_mic
@@ -59,7 +67,7 @@ SYNTH_TIMEOUT_S = 8.0
 SPEAKERS_TIMEOUT_S = 3.0
 SPEAKER_ID_MAX = 100_000
 PLAY_MARGIN_S = 2.0  # a sample may play this much longer than its length before it is cut
-SETTABLE = ("speed", "speaker", "model", "mic", "language")
+SETTABLE = ("speed", "pitch", "intonation", "speaker", "model", "mic", "language")
 
 
 def parse_speed(raw: str) -> float:
@@ -71,6 +79,30 @@ def parse_speed(raw: str) -> float:
     if speed is None:
         raise ValueError(f"speed must be a number {SPEED_MIN:g}..{SPEED_MAX:g}: {raw!r}")
     return speed
+
+
+def parse_pitch(raw: str) -> float:
+    raw = raw.strip()
+    bad = ValueError(f"pitch must be a number {PITCH_MIN:g}..{PITCH_MAX:g}: {raw!r}")
+    if not re.fullmatch(r"[+-]?(\d+(\.\d+)?|\.\d+)", raw):
+        raise bad
+    value = float(raw)
+    pitch = valid_pitch(value) if math.isfinite(value) else None
+    if pitch is None:
+        raise bad
+    return pitch
+
+
+def parse_intonation(raw: str) -> float:
+    raw = raw.strip()
+    bad = ValueError(f"intonation must be a number {INTONATION_MIN:g}..{INTONATION_MAX:g}: {raw!r}")
+    if not re.fullmatch(r"\d+(\.\d+)?", raw):
+        raise bad
+    value = float(raw)
+    intonation = valid_intonation(value) if math.isfinite(value) else None
+    if intonation is None:
+        raise bad
+    return intonation
 
 
 def parse_speaker(raw: str) -> int:
@@ -150,6 +182,12 @@ class LiveSettings:
             "mic_active": self._mic_active,
             "speed_min": SPEED_MIN,
             "speed_max": SPEED_MAX,
+            "pitch": self._vv.pitch,
+            "intonation": self._vv.intonation,
+            "pitch_min": PITCH_MIN,
+            "pitch_max": PITCH_MAX,
+            "intonation_min": INTONATION_MIN,
+            "intonation_max": INTONATION_MAX,
             "language": self._cfg.language,  # None: the OS's
         }
 
@@ -161,6 +199,14 @@ class LiveSettings:
                 speed = parse_speed(raw)
                 self._vv.speed = self._cfg.speed = speed
                 saved = self._save({"speed": speed})
+            elif key == "pitch":
+                pitch = parse_pitch(raw)
+                self._vv.pitch = self._cfg.pitch = pitch
+                saved = self._save({"pitch": pitch})
+            elif key == "intonation":
+                intonation = parse_intonation(raw)
+                self._vv.intonation = self._cfg.intonation = intonation
+                saved = self._save({"intonation": intonation})
             elif key == "speaker":
                 sid = parse_speaker(raw)
                 await self._check_speaker(sid)

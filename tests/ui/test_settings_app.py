@@ -122,10 +122,10 @@ class Daemon:
         status = {"state": "listening", "text": "Listening"}
         words = cmd.split()
         if words[0] == "set":
-            if words[2] == "9":
+            if words[2] in ("9", "0.5") and words[1] != "intonation":
                 return {"error": "speed must be ..."}
             key = {"speaker": "speaker_id"}.get(words[1], words[1])
-            self.settings[key] = float(words[2]) if key == "speed" else (
+            self.settings[key] = float(words[2]) if key in ("speed", "pitch", "intonation") else (
                 int(words[2]) if key == "speaker_id" else words[2])
             if key == "language" and self.config is not None:  # the daemon saves it
                 self.config.write_text(f'language = "{words[2]}"\n', encoding="utf-8")

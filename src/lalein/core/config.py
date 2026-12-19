@@ -29,6 +29,12 @@ MODELS = ("sonnet", "opus", "haiku")  # what the settings window / control socke
 DEFAULT_SPEED = 1.2  # VOICEVOX speedScale; a little faster than the engine's 1.0
 SPEED_MIN = 0.8
 SPEED_MAX = 2.0
+DEFAULT_PITCH = 0.0  # VOICEVOX pitchScale; 0 is the engine's own voice, + is higher
+PITCH_MIN = -0.15
+PITCH_MAX = 0.15
+DEFAULT_INTONATION = 1.0  # VOICEVOX intonationScale; 1 is the engine's own, < 1 flatter, > 1 livelier
+INTONATION_MIN = 0.5
+INTONATION_MAX = 1.5
 Duplex = Literal["auto", "full", "half"]
 DUPLEXES: tuple[str, ...] = get_args(Duplex)
 STT_BACKENDS = ("whisper", "reazonspeech", "sensevoice")
@@ -114,6 +120,9 @@ class Config:
     model: str | None = DEFAULT_MODEL
     # VOICEVOX speedScale, SPEED_MIN..SPEED_MAX
     speed: float = DEFAULT_SPEED
+    # VOICEVOX pitchScale (PITCH_MIN..PITCH_MAX) and intonationScale (INTONATION_MIN..INTONATION_MAX)
+    pitch: float = DEFAULT_PITCH
+    intonation: float = DEFAULT_INTONATION
     # cwd of the Claude session (its CLAUDE.md / .claude/ settings load from here)
     workdir: Path = field(default_factory=Path.home)
     # optional knowledge base given to the session as an extra directory (its CLAUDE.md loads too)
@@ -141,6 +150,26 @@ def valid_speed(value: Any) -> float | None:
     if not math.isfinite(value) or not SPEED_MIN - 1e-9 <= value <= SPEED_MAX + 1e-9:
         return None
     return round(value, 2)
+
+
+def _valid_in_range(value: Any, low: float, high: float) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    if not math.isfinite(value) or not low - 1e-9 <= value <= high + 1e-9:
+        return None
+    return round(value, 2)
+
+
+def valid_pitch(value: Any) -> float | None:
+    """The pitch as a float if it is a number in PITCH_MIN..PITCH_MAX, else None."""
+    pitch = _valid_in_range(value, PITCH_MIN, PITCH_MAX)
+    return None if pitch is None else pitch + 0.0  # no -0.0
+
+
+def valid_intonation(value: Any) -> float | None:
+    """The intonation as a float if it is a number in INTONATION_MIN..INTONATION_MAX, else None."""
+    return _valid_in_range(value, INTONATION_MIN, INTONATION_MAX)
 
 
 def valid_mic_device(value: Any) -> str | int | None:
@@ -192,6 +221,16 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         log.warning("config: speed %r is not a number in %g..%g; using %g",
                     data.get("speed"), SPEED_MIN, SPEED_MAX, DEFAULT_SPEED)
         speed = DEFAULT_SPEED
+    pitch = valid_pitch(data.get("pitch", DEFAULT_PITCH))
+    if pitch is None:
+        log.warning("config: pitch %r is not a number in %g..%g; using %g",
+                    data.get("pitch"), PITCH_MIN, PITCH_MAX, DEFAULT_PITCH)
+        pitch = DEFAULT_PITCH
+    intonation = valid_intonation(data.get("intonation", DEFAULT_INTONATION))
+    if intonation is None:
+        log.warning("config: intonation %r is not a number in %g..%g; using %g",
+                    data.get("intonation"), INTONATION_MIN, INTONATION_MAX, DEFAULT_INTONATION)
+        intonation = DEFAULT_INTONATION
     mic = valid_mic_device(data.get("mic_device"))
     if mic is None and "mic_device" in data:
         log.warning("config: mic_device %r is not a source name or device index; "
@@ -214,6 +253,8 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         mic_device=mic,
         model=data.get("model", DEFAULT_MODEL) or None,
         speed=speed,
+        pitch=pitch,
+        intonation=intonation,
         workdir=_dir_setting(data, "workdir") or Path.home(),
         knowledge_dir=_dir_setting(data, "knowledge_dir"),
         duplex=duplex,

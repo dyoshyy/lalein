@@ -3,6 +3,7 @@
 Opened by right-clicking the bar module (``laleinctl window settings``: a floating terminal of
 class ``lalein-settings``). Rows, ↑↓ to move, ←→ to change, Enter to act, Esc / q to close:
 
+- Voice pitch (-0.15..0.15, steps of 0.05) and intonation (0.5..1.5, steps of 0.1): the same, last rows.
 - Voice speed: 0.8..2.0 in 0.1 steps. Applied live; a short sample is spoken at the new speed
   (after a short pause in the key presses, so holding → doesn't flood the speaker).
 - Voice: every VOICEVOX speaking style, grouped by speaker (the engine's ``/speakers``). Moving
@@ -53,12 +54,25 @@ from textual.timer import Timer
 from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
-from lalein.assistant.live_settings import parse_language, parse_model, parse_speaker, parse_speed
+from lalein.assistant.live_settings import (
+    parse_intonation,
+    parse_language,
+    parse_model,
+    parse_pitch,
+    parse_speaker,
+    parse_speed,
+)
 from lalein.core import i18n
 from lalein.core.config import (
     CONFIG_PATH,
     DEFAULT_MODEL,
+    DEFAULT_INTONATION,
+    DEFAULT_PITCH,
     DEFAULT_SPEED,
+    INTONATION_MAX,
+    INTONATION_MIN,
+    PITCH_MAX,
+    PITCH_MIN,
     LANGUAGES,
     MODELS,
     SPEED_MAX,
@@ -83,6 +97,7 @@ from lalein.voice.mics import (
 from lalein.voice.tts import DEFAULT_SPEAKER, DEFAULT_URL, talk_styles
 
 SPEED_STEP = 0.1
+PITCH_STEP_HUNDREDTHS = 5  # pitch moves by 0.05
 PREVIEW_DELAY_S = 0.45
 POLL_S = 2.0
 MODEL_LABEL = {"sonnet": "Sonnet", "opus": "Opus", "haiku": "Haiku"}
@@ -95,6 +110,8 @@ TEXT = {
     "voice.title": {"ja": "声を選ぶ", "en": "Choose a voice"},
     "voice.keys": {"ja": "↑↓ 試聴  Enter 決定  Esc 戻る", "en": "↑↓ Preview  Enter Select  Esc Back"},
     "row.speed": {"ja": "話す速さ", "en": "Voice speed"},
+    "row.pitch": {"ja": "声の高さ", "en": "Voice pitch"},
+    "row.intonation": {"ja": "抑揚", "en": "Intonation"},
     "row.voice": {"ja": "声", "en": "Voice"},
     "row.model": {"ja": "モデル", "en": "Model"},
     "row.mic": {"ja": "マイク", "en": "Mic"},
@@ -142,6 +159,10 @@ TEXT = {
     },
     "hint.speed": {"ja": "←→ で調整（{min}–{max}）。変えるたびに試聴します",
                    "en": "←→ to adjust ({min}–{max}). Plays a sample on every change"},
+    "hint.pitch": {"ja": "←→ で調整（{min}～{max}、0 が標準。大きいほど高い声）。変えるたびに試聴します",
+                   "en": "←→ to adjust ({min} to {max}, 0 is normal; higher is a higher voice). Plays a sample on every change"},
+    "hint.intonation": {"ja": "←→ で調整（{min}–{max}、1 が標準。小さいほど平坦）。変えるたびに試聴します",
+                        "en": "←→ to adjust ({min}–{max}, 1 is normal; lower is flatter). Plays a sample on every change"},
     "hint.voice": {"ja": "Enter で一覧（選ぶと試聴します）", "en": "Enter for the list (plays a sample as you move)"},
     "hint.model": {"ja": "←→ で切り替え", "en": "←→ to switch"},
     "hint.switch": {"ja": "会話をリセットし、次の発話から新しいモデルを使います",
@@ -166,6 +187,8 @@ TEXT = {
     "no_voicevox": {"ja": "VOICEVOX に接続できないため、声の一覧を出せません",
                     "en": "Cannot reach VOICEVOX, so the voice list is unavailable"},
     # spoken by the voice being tried, in the window's language
+    "sample.pitch": {"ja": "このくらいの高さで話します。", "en": "This is how high my voice is."},
+    "sample.intonation": {"ja": "このくらいの抑揚で話します。", "en": "This is how lively I will sound."},
     "sample.speed": {"ja": "このくらいの速さで話します。", "en": "This is how fast I will talk."},
     "sample.voice": {"ja": "この声で話します。", "en": "This is the voice I will use."},
 }
@@ -181,6 +204,19 @@ def step_speed(speed: float, delta: int) -> float:
     """``speed`` moved by ``delta`` tenths, on the 0.1 grid, clamped to 0.8..2.0."""
     tenths = math.floor(speed * 10 + 0.5 + 1e-9) + delta
     return min(max(tenths / 10, SPEED_MIN), SPEED_MAX)
+
+
+def step_pitch(pitch: float, delta: int) -> float:
+    """``pitch`` moved by ``delta`` steps of 0.05, on that grid, clamped to -0.15..0.15."""
+    step = PITCH_STEP_HUNDREDTHS
+    steps = math.floor(pitch * 100 / step + 0.5 + 1e-9) + delta
+    return min(max(round(steps * step / 100, 2), PITCH_MIN), PITCH_MAX) + 0.0
+
+
+def step_intonation(value: float, delta: int) -> float:
+    """``value`` moved by ``delta`` tenths, on the 0.1 grid, clamped to 0.5..1.5."""
+    tenths = math.floor(value * 10 + 0.5 + 1e-9) + delta
+    return min(max(tenths / 10, INTONATION_MIN), INTONATION_MAX)
 
 
 @dataclass(frozen=True)
@@ -235,6 +271,8 @@ class View:
     state: str = "off"
     state_text: str = "Stopped"
     speed: float = DEFAULT_SPEED
+    pitch: float = DEFAULT_PITCH
+    intonation: float = DEFAULT_INTONATION
     speaker_id: int | None = None
     model: str | None = DEFAULT_MODEL
     session_model: str | None = None
@@ -253,6 +291,10 @@ class View:
         s = s if isinstance(s, dict) else {}
         speed, sid = s.get("speed"), s.get("speaker_id")
         mic = valid_mic_device(s.get("mic_device"))
+        pitch, intonation = s.get("pitch"), s.get("intonation")
+
+        def number(value: Any, default: float) -> float:
+            return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else default
 
         def text(value: Any) -> str | None:
             return value if isinstance(value, str) else None
@@ -262,13 +304,15 @@ class View:
                    state_text=str(resp.get("text", "")),
                    reasons=tuple(r for r in reasons if isinstance(r, str)) if isinstance(reasons, list) else (),
                    speed=float(speed) if isinstance(speed, (int, float)) else DEFAULT_SPEED,
+                   pitch=number(pitch, DEFAULT_PITCH), intonation=number(intonation, DEFAULT_INTONATION),
                    speaker_id=sid if isinstance(sid, int) and not isinstance(sid, bool) else None,
                    model=text(s.get("model")), session_model=text(s.get("session_model")),
                    mic_device=mic, mic_active=valid_mic_device(s.get("mic_active")))
 
     @classmethod
     def from_config(cls, cfg: Config) -> "View":
-        return cls(online=False, speed=cfg.speed, speaker_id=cfg.speaker_id, model=cfg.model,
+        return cls(online=False, speed=cfg.speed, pitch=cfg.pitch, intonation=cfg.intonation,
+                   speaker_id=cfg.speaker_id, model=cfg.model,
                    mic_device=cfg.mic_device, mic_active=cfg.mic_device)
 
 
@@ -322,9 +366,10 @@ class Client(Protocol):
     def update(self) -> str | None: ...
 
 
-_CONFIG_KEY = {"speed": "speed", "speaker": "speaker_id", "model": "model", "mic": "mic_device",
+_CONFIG_KEY = {"speed": "speed", "pitch": "pitch", "intonation": "intonation", "speaker": "speaker_id", "model": "model", "mic": "mic_device",
                "language": "language"}
-_PARSE: dict[str, Callable[[str], Any]] = {"speed": parse_speed, "speaker": parse_speaker,
+_PARSE: dict[str, Callable[[str], Any]] = {"speed": parse_speed, "pitch": parse_pitch,
+                                           "intonation": parse_intonation, "speaker": parse_speaker,
                                            "model": parse_model, "mic": parse_mic,
                                            "language": parse_language}
 
@@ -490,7 +535,7 @@ def _row(label: str, value: str) -> Text:
     return Text(f"{label}{pad}{value}")
 
 
-ROWS = ("speed", "voice", "model", "mic", "switch", "pause", "character", "language")
+ROWS = ("speed", "voice", "model", "mic", "switch", "pause", "character", "language", "pitch", "intonation")
 MAINT_ROWS = ("restart", "update")  # after ROWS, when ``Client.maintenance()``
 
 
@@ -668,6 +713,8 @@ class SettingsApp(App):
         rows = main.query_one("#rows", OptionList)
         values = {
             "speed": _row(_t("row.speed", lang), f"◂ {v.speed:.1f} ▸"),
+            "pitch": _row(_t("row.pitch", lang), f"◂ {v.pitch:+.2f} ▸"),
+            "intonation": _row(_t("row.intonation", lang), f"◂ {v.intonation:.1f} ▸"),
             "voice": _row(_t("row.voice", lang), f"{voice_label(self._groups, v.speaker_id, lang)}  ›"),
             "model": _row(_t("row.model", lang), f"◂ {model_label(v.model, lang)} ▸"),
             "mic": _row(_t("row.mic", lang), f"◂ {mic_text(self._mics, v.mic_device, self._default_mic, lang)} ▸"),
@@ -693,6 +740,10 @@ class SettingsApp(App):
             hint = mic_note(self.view, self._default_mic, lang)
         elif row == "speed":
             hint = _t("hint.speed", lang, min=f"{SPEED_MIN:.1f}", max=f"{SPEED_MAX:.1f}")
+        elif row == "pitch":
+            hint = _t("hint.pitch", lang, min=f"{PITCH_MIN:.2f}", max=f"{PITCH_MAX:.2f}")
+        elif row == "intonation":
+            hint = _t("hint.intonation", lang, min=f"{INTONATION_MIN:.1f}", max=f"{INTONATION_MAX:.1f}")
         elif row in ("voice", "switch", "pause", "character", "language", "restart", "update"):
             hint = _t(f"hint.{row}", lang)
         else:
@@ -770,6 +821,22 @@ class SettingsApp(App):
             self._render_all()
             await self._set("speed", speed)
             self._schedule_preview(self.view.speaker_id, _t("sample.speed", self.lang))
+        elif row == "pitch":
+            pitch = step_pitch(self.view.pitch, delta)
+            if pitch == self.view.pitch:
+                return
+            self.view.pitch = pitch
+            self._render_all()
+            await self._set("pitch", pitch)
+            self._schedule_preview(self.view.speaker_id, _t("sample.pitch", self.lang))
+        elif row == "intonation":
+            intonation = step_intonation(self.view.intonation, delta)
+            if intonation == self.view.intonation:
+                return
+            self.view.intonation = intonation
+            self._render_all()
+            await self._set("intonation", intonation)
+            self._schedule_preview(self.view.speaker_id, _t("sample.intonation", self.lang))
         elif row == "model":
             self.view.model = cycle_model(self.view.model, delta)
             self._render_all()

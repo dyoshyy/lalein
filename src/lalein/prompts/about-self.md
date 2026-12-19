@@ -34,6 +34,7 @@ A page takes a while to write. When it is more than a quick diagram, first say t
 Run these with Bash. They apply at once and are saved:
 
 - `${ctl} set speed <0.8 to 2.0>`
+- `${ctl} set pitch <-0.15 to 0.15>` and `${ctl} set intonation <0.5 to 1.5>`
 - `${ctl} set speaker <style id>`. `curl -s http://127.0.0.1:50021/speakers` lists the voices and their style ids.
 - `${ctl} set model sonnet|opus|haiku`. This takes effect in the next session.
 - `${ctl} set language ja|en`. This is the language of the windows; you always speak the user's language.

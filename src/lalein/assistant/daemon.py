@@ -767,7 +767,8 @@ async def _amain(start_paused: bool, sock: Path) -> int:
     transcriber = await asyncio.to_thread(make_transcriber, backend=cfg.stt_backend)
     loop = asyncio.get_running_loop()
 
-    vv = Voicevox(speaker_id=cfg.speaker_id if cfg.speaker_id is not None else 0, speed=cfg.speed)
+    vv = Voicevox(speaker_id=cfg.speaker_id if cfg.speaker_id is not None else 0, speed=cfg.speed,
+                  pitch=cfg.pitch, intonation=cfg.intonation)
     watch = TtsWatch(vv, lambda offline: daemon.set_offline("tts", offline),
                      speaker_name=DEFAULT_SPEAKER if cfg.speaker_id is None else None)
     guard = AudioGuard(lambda: daemon.stop())

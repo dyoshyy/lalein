@@ -22,7 +22,7 @@ Read this when the user asks how you (Lalein) work, where something is kept, or 
   - Its looks are bot, robo, cat, ghost, onigiri and edamame. Its position and look are kept in `character.json` in the logs folder.
 - **Windows:**
   - `laleinctl watch` is the conversation: what was heard, what was said, and the tools used.
-  - `laleinctl settings` is the settings window: voice, speed, model, mic and language.
+  - `laleinctl settings` is the settings window: voice, speed, pitch, intonation, model, mic and language.
   - On Linux with Hyprland, `laleinctl window watch|settings` toggles them as floating windows (window classes `lalein-watch` and `lalein-settings`).
 
 - **Board:** a window for the pages Lalein makes while it explains something: diagrams, tables, steps.
@@ -54,6 +54,8 @@ Everything else runs at once: reading, writing and editing files, and running ot
 
 - `speaker_id`: the VOICEVOX style id.
 - `speed`: 0.8 to 2.0.
+- `pitch`: -0.15 to 0.15, 0 is the default. Higher is a higher voice.
+- `intonation`: 0.5 to 1.5, 1 is the default. Lower is flatter, higher is livelier.
 - `model`: sonnet, opus or haiku. Empty means the CLI's default.
 - `workdir`: the working directory.
 - `knowledge_dir`: the notes folder.
@@ -61,14 +63,14 @@ Everything else runs at once: reading, writing and editing files, and running ot
 - `duplex`: auto, full or half.
 - `language`: ja or en. This is the windows' language; speech follows the user.
 
-`laleinctl set` changes speed, speaker, model, mic and language, both live and in the file. Other keys take effect after a restart.
+`laleinctl set` changes speed, pitch, intonation, speaker, model, mic and language, both live and in the file. Other keys take effect after a restart.
 
 ## Commands
 
 - `laleinctl`:
   - `status` and `get`: the state and settings.
   - `toggle`, `pause` and `resume`.
-  - `set <key> <value>`.
+  - `set <key> <value>`: speed, pitch, intonation, speaker, model, mic or language.
   - `watch` and `settings`.
   - `character ...`.
   - `debug`: what the mic hears.

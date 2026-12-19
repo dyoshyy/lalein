@@ -21,6 +21,8 @@ class FakeVV:
     def __init__(self):
         self.speaker_id = 13
         self.speed = 1.2
+        self.pitch = 0.0
+        self.intonation = 1.0
         self.up = True
         self.synths = []
 
@@ -136,7 +138,10 @@ def test_snapshot(env):
     assert live.snapshot() == {"speed": 1.2, "speaker_id": 13, "model": "sonnet",
                                "session_model": None, "models": ["sonnet", "opus", "haiku"],
                                "mic_device": None, "mic_active": None,
-                               "speed_min": 0.8, "speed_max": 2.0, "language": None}
+                               "speed_min": 0.8, "speed_max": 2.0, "language": None,
+                               "pitch": 0.0, "intonation": 1.0,
+                               "pitch_min": -0.15, "pitch_max": 0.15,
+                               "intonation_min": 0.5, "intonation_max": 1.5}
 
 
 async def test_set_speed_applies_live_and_persists_keeping_other_keys(env):
