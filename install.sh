@@ -1,5 +1,5 @@
 #!/bin/sh
-# lalein one-line installer (Apple Silicon macOS 14+, or x86_64 Linux with an NVIDIA GPU and systemd)
+# lalein one-line installer (Apple Silicon macOS 14+, or x86_64 Linux with systemd; an NVIDIA GPU is used if there is one)
 #   curl -fsSL https://raw.githubusercontent.com/dyoshyy/lalein/main/install.sh | sh
 # 環境変数: ZJ_VERSION=v0.1.0 (版を固定) / ZJ_DRY_RUN=1 (実行せず表示だけ)
 #           ZJ_CLI=1 (設定をブラウザでなくターミナルで行う。エンジンとモデルもここで取得する)
@@ -56,9 +56,10 @@ check_linux() {
     die "$(msg "対応していない環境です（Linux / $ARCH）。x86_64 の Linux が必要です。" \
       "Not supported here (Linux / $ARCH): you need x86_64 Linux.")"
   fi
+  # NVIDIA の GPU があれば文字起こしと音声合成に使う。無ければ CPU で動く（エンジンは CPU 版が入る）
   if ! command -v nvidia-smi >/dev/null 2>&1 || ! nvidia-smi -L >/dev/null 2>&1; then
-    die "$(msg "NVIDIA の GPU が見つかりません（nvidia-smi が動きません）。Linux 版は文字起こしと音声合成に NVIDIA の GPU とドライバーを使います。" \
-      "No NVIDIA GPU found (nvidia-smi does not work). On Linux, speech recognition and the voice use an NVIDIA GPU and its driver.")"
+    say "    $(msg "NVIDIA の GPU が見つからないので、文字起こしと音声合成は CPU で動かします。GPU より返事が遅くなります。" \
+      "No NVIDIA GPU found, so speech recognition and the voice run on the CPU. Replies are slower than with a GPU.")"
   fi
   if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user show-environment >/dev/null 2>&1; then
     die "$(msg "systemd のユーザーセッションが使えません。Lalein は systemd のユーザーサービスとして動きます。" \

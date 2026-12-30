@@ -11,7 +11,8 @@ English | [日本語](#日本語)
 A hands-free voice assistant for [Claude Code](https://claude.com/claude-code), voiced by VOICEVOX's Zundamon.
 You talk, it transcribes locally, asks Claude Code, and answers out loud.
 
-- **Runs on:** macOS 14+ on Apple Silicon (beta), Windows 10/11 x64 (beta), Linux x86_64 with an NVIDIA GPU.
+- **Runs on:** macOS 14+ on Apple Silicon (beta), Windows 10/11 x64 (beta), Linux x86_64 (an NVIDIA GPU is used
+  if there is one; without it everything runs on the CPU, more slowly).
 - **Needs:** [Claude Code](https://claude.com/claude-code), logged in (run `claude` once), and about 8 GB of free disk.
 - **Language:** it listens and speaks in Japanese. The screens are in Japanese or English.
 - **Headphones recommended:** through speakers, the mic would hear her, so you can't interrupt her.
@@ -35,7 +36,8 @@ reopen the terminal. Then run `claude` once and log in. `claude --version` shoul
 curl -fsSL https://raw.githubusercontent.com/dyoshyy/lalein/main/install.sh | sh
 ```
 
-On Linux you also need an NVIDIA GPU with its driver, PipeWire and a systemd user session. The on-screen
+On Linux you also need PipeWire and a systemd user session. With an NVIDIA GPU and its driver, speech recognition
+and the voice run on it; without one they run on the CPU and replies come more slowly. The on-screen
 character needs GTK4 and gtk4-layer-shell with their Python bindings (Arch: `python-gobject gtk4 gtk4-layer-shell`).
 
 **Windows** (PowerShell, no admin rights needed)
@@ -94,7 +96,7 @@ Settings, file locations, the Windows service and troubleshooting are in [docs/r
 [Claude Code](https://claude.com/claude-code) を声で使える、VOICEVOX ずんだもんの音声アシスタントです。
 話しかけると、手元で文字にして Claude Code に聞き、声で答えます。
 
-- **対応環境:** macOS 14 以降の Apple シリコン Mac（ベータ）、Windows 10 / 11 の x64（ベータ）、NVIDIA GPU のある Linux x86_64。
+- **対応環境:** macOS 14 以降の Apple シリコン Mac（ベータ）、Windows 10 / 11 の x64（ベータ）、Linux x86_64（NVIDIA の GPU があれば使い、なければすべて CPU で動きます。CPU だと返事が遅くなります）。
 - **必要なもの:** [Claude Code](https://claude.com/claude-code) にログイン済みであること（`claude` を一度起動）と、8 GB ほどの空き容量。
 - **言語:** 聞き取りと話す声は日本語です。画面の表示は日本語と英語を選べます。
 - **ヘッドホン推奨:** スピーカーだと声をマイクが拾うので、話している途中で割り込めません。
@@ -113,7 +115,7 @@ CLI のインストーラが「`~/.local/bin`（Windows は `%USERPROFILE%\.loca
 そのあと `claude` を一度起動してログインします。`claude --version` が動けば準備完了です。
 
 上の Install にあるコマンドを、Mac と Linux はターミナル、Windows は PowerShell で実行します。
-Linux では、NVIDIA の GPU とドライバー、PipeWire、systemd のユーザーセッションも必要です。画面のキャラクターには GTK4 と gtk4-layer-shell、その Python バインディングが要ります（Arch なら `python-gobject gtk4 gtk4-layer-shell`）。
+Linux では、PipeWire と systemd のユーザーセッションも必要です。NVIDIA の GPU とドライバーがあれば文字起こしと声に使い、なければ CPU で動かします（返事は遅くなります）。画面のキャラクターには GTK4 と gtk4-layer-shell、その Python バインディングが要ります（Arch なら `python-gobject gtk4 gtk4-layer-shell`）。
 
 すると設定画面が開き、次のことをこの順で行います。
 

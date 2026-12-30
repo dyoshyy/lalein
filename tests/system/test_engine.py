@@ -296,3 +296,41 @@ def test_check_runs_hides_the_console_window_only_where_there_is_one(monkeypatch
     assert kw["creationflags"] == getattr(engine.subprocess, "CREATE_NO_WINDOW", 0)
     monkeypatch.setattr(engine.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     assert engine._no_window() == {"creationflags": 0x08000000}
+
+
+def _linux_parts(monkeypatch):
+    for flavor in ("linux", "linux-cpu"):
+        monkeypatch.setitem(engine.ENGINE, flavor, ((f"http://x/{flavor}.7z", _sha(flavor.encode())),))
+    return _fetch_factory({"http://x/linux.7z": b"linux", "http://x/linux-cpu.7z": b"linux-cpu"})
+
+
+@pytest.mark.parametrize("gpu, flavor", [(True, "linux"), (False, "linux-cpu")])
+def test_linux_picks_the_build_by_the_gpu_and_records_it(tmp_path, monkeypatch, gpu, flavor):
+    fetched = []
+    fetch = _linux_parts(monkeypatch)
+    dest = tmp_path / "voicevox_engine"
+    engine.install_engine("linux", dest, fetch=lambda u, d: fetched.append(u) or fetch(u, d),
+                          extract=_extract_ok, check=lambda r: None, nvidia=lambda: gpu)
+    assert fetched == [f"http://x/{flavor}.7z"]
+    assert engine.installed_flavor("linux", dest) == flavor
+    assert engine.uses_gpu("linux", dest, nvidia=lambda: not gpu) is gpu  # the record wins
+
+
+def test_cpu_flag_gets_the_cpu_build_even_with_a_gpu(tmp_path, monkeypatch):
+    fetched = []
+    fetch = _linux_parts(monkeypatch)
+    dest = tmp_path / "voicevox_engine"
+    engine.install_engine("linux", dest, flavor="linux-cpu", fetch=lambda u, d: fetched.append(u) or fetch(u, d),
+                          extract=_extract_ok, check=lambda r: None, nvidia=lambda: True)
+    assert fetched == ["http://x/linux-cpu.7z"] and not engine.uses_gpu("linux", dest)
+
+
+def test_an_install_without_a_record_follows_the_gpu(tmp_path):
+    assert engine.installed_flavor("linux", tmp_path) is None
+    assert engine.uses_gpu("linux", tmp_path, nvidia=lambda: True)
+    assert not engine.uses_gpu("linux", tmp_path, nvidia=lambda: False)
+
+
+def test_the_cpu_build_is_pinned():
+    (url, sha), = engine.ENGINE["linux-cpu"]
+    assert url.endswith("voicevox_engine-linux-cpu-x64-0.26.0.7z.001") and len(sha) == 64

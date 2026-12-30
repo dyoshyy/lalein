@@ -272,3 +272,25 @@ def test_start_detached_breaks_away_and_falls_back(monkeypatch):
     service.start_detached(["w.exe", "supervise"])
     assert calls[0] & service.CREATE_BREAKAWAY_FROM_JOB and calls[0] & service.DETACHED_PROCESS
     assert calls[1] == service.DETACHED_PROCESS | service.CREATE_NEW_PROCESS_GROUP
+
+
+def test_the_engine_unit_drops_use_gpu_for_the_cpu_build():
+    from importlib import resources
+
+    template = (resources.files("lalein") / "assets" / "systemd" / "voicevox.service").read_text(encoding="utf-8")
+    assert "--use_gpu" in service.render_unit(template, "/e/lalein")
+    cpu = service.render_unit(template, "/e/lalein", use_gpu=False)
+    assert "ExecStart=%h/.local/share/lalein/voicevox_engine/run --host 127.0.0.1 --port 50021" in cpu.splitlines()
+    assert "Description=VOICEVOX engine (Lalein TTS)" in cpu.splitlines()
+
+
+def test_install_services_linux_asks_the_installed_engine_for_the_gpu(tmp_path):
+    from lalein.system import engine
+
+    home = tmp_path / "h"
+    eng = home / ".local" / "share" / "lalein" / "voicevox_engine"
+    eng.mkdir(parents=True)
+    (eng / engine.FLAVOR_MARKER).write_text("linux-cpu", encoding="utf-8")
+    service.install_services("linux", run=Runner(), home=home)
+    unit = (home / ".config/systemd/user/voicevox.service").read_text(encoding="utf-8")
+    assert "--use_gpu" not in unit and "--port 50021" in unit

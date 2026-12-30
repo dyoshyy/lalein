@@ -312,3 +312,20 @@ def test_doctor_shows_the_update_line_from_the_cache(home):
     lines.clear()
     assert doctor.run_doctor(lines.append, **kw(home, update_line=broken)) == 0
     assert "更新: " in "\n".join(lines)
+
+
+def test_doctor_linux_says_where_speech_and_the_voice_run(home):
+    from lalein.system import engine
+
+    def run(argv, **kw_):
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    eng = engine.default_dest("linux")
+    eng.mkdir(parents=True)
+    (eng / engine.FLAVOR_MARKER).write_text("linux-cpu", encoding="utf-8")
+    lines: list[str] = []
+    assert doctor.run_doctor(lines.append, **kw(home, system="linux", run=run, cuda_devices=lambda: 0,
+                                                which=lambda n: f"/usr/bin/{n}")) == 0
+    out = "\n".join(lines)
+    assert "CUDA デバイス: 0（音声認識は CPU（int8、遅め））" in out
+    assert "VOICEVOX エンジン: CPU 版" in out

@@ -16,7 +16,8 @@ printed:
 Windows has no pactl, systemctl, journalctl or launchctl: the report reads the log files in
 the log directory (as on a Mac), the autostart entry in the registry (HKCU ``Run`` value
 ``Lalein``, made by the setup), and adds the GPUs and the CUDA device count (none:
-speech recognition runs on the CPU).
+speech recognition runs on the CPU). On Linux it adds the CUDA device count and which VOICEVOX
+build (NVIDIA or CPU) is installed.
 """
 
 import getpass
@@ -215,6 +216,14 @@ def _os_lines(system: str, run: Callable[..., Any],
     else:
         u = std_platform.uname()
         lines.append(f"{u.system} {u.release} ({u.machine})")
+        count, err = _try(cuda_devices)
+        lines.append(f"CUDA デバイス: {err}" if count is None else
+                     f"CUDA デバイス: {count}（音声認識は {'CUDA' if count else 'CPU（int8、遅め）'}）")
+        from lalein.system import engine
+
+        flavor = engine.installed_flavor(system)
+        lines.append("VOICEVOX エンジン: " + {"linux": "NVIDIA 版", "linux-cpu": "CPU 版"}.get(
+            flavor or "", "版の記録なし（0.7 以前に入れたもの）"))
     lines.append(f"Python {sys.version.split()[0]} ({sys.executable})")
     return lines
 

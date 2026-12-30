@@ -26,7 +26,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 
 from lalein.core import platform
-from lalein.system import supervisor
+from lalein.system import engine, supervisor
 
 LABELS = {
     "daemon": "dev.lalein.daemon",
@@ -317,10 +317,14 @@ def uninstall_services(
         (home / ICON).unlink(missing_ok=True)
 
 
-def render_unit(text: str, exe: str | None) -> str:
+def render_unit(text: str, exe: str | None, use_gpu: bool = True) -> str:
     """The daemon's unit with ``exe`` in it: ``ExecStart`` runs it, and ``WorkingDirectory`` is
-    its checkout (``<checkout>/.venv/bin/lalein``) or the home directory (a uv tool). Other
-    units (``voicevox.service``) come back as they are."""
+    its checkout (``<checkout>/.venv/bin/lalein``) or the home directory (a uv tool). The
+    engine's unit (``voicevox.service``) loses ``--use_gpu`` when the CPU build is installed;
+    otherwise it comes back as it is."""
+    if not use_gpu:
+        text = "".join(line.replace(" --use_gpu", "") if line.startswith("ExecStart=") else line
+                       for line in text.splitlines(keepends=True))
     if not exe or "daemon" not in text:
         return text
     p = PurePosixPath(exe)  # a systemd unit: Linux paths, whatever runs this (the tests run anywhere)
@@ -336,16 +340,19 @@ def render_unit(text: str, exe: str | None) -> str:
     return "".join(lines)
 
 
-def _install_linux(run, home: Path, unit_src: Path | None, exe: str | None = None) -> None:
+def _install_linux(run, home: Path, unit_src: Path | None, exe: str | None = None,
+                   use_gpu: Callable[[Path], bool] = lambda d: engine.uses_gpu("linux", d)) -> None:
     dest = home / ".config" / "systemd" / "user"
     if all((dest / n).exists() for n in UNITS):
         print("systemd units already installed; nothing to do")
         return
     src = unit_src or Path(str(resources.files("lalein") / "assets" / "systemd"))
     dest.mkdir(parents=True, exist_ok=True)
+    gpu = use_gpu(home / ".local" / "share" / platform.APP / "voicevox_engine")  # the unit's %h path
     for n in UNITS:
         if not (dest / n).exists():
-            (dest / n).write_text(render_unit((src / n).read_text(encoding="utf-8"), exe), encoding="utf-8")
+            (dest / n).write_text(render_unit((src / n).read_text(encoding="utf-8"), exe, gpu),
+                                  encoding="utf-8")
     run(["systemctl", "--user", "daemon-reload"], check=True)
     run(["systemctl", "--user", "enable", "--now", *UNITS], check=True)
 

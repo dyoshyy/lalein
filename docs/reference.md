@@ -107,10 +107,12 @@ If it doesn't start at login, check that **Lalein** is on in Settings > Apps > S
 ## Linux extras
 
 - **Without the setup page:**
-  1. `lalein engine install` (add `--cpu` for the CPU build)
+  1. `lalein engine install`: the NVIDIA build when `nvidia-smi` finds a GPU, else the CPU build (`--cpu` asks for the CPU build)
   2. `lalein models download`
   3. `lalein setup --cli`
 - **Units:** `lalein service install` writes `lalein.service` and `voicevox.service` to `~/.config/systemd/user/` and starts them.
+  - `voicevox.service` gets `--use_gpu` only for the NVIDIA build. The build is recorded in `.lalein-engine-flavor` in the engine folder.
+- **Without an NVIDIA GPU:** speech recognition runs faster-whisper on the CPU (int8, about one thread per physical core, 4–8). `lalein doctor` shows which way each part runs.
   - Logs: `journalctl --user -u lalein`.
 - **Echo cancellation** (PipeWire WebRTC AEC, lets you use speakers):
   1. Run `lalein audio install`.

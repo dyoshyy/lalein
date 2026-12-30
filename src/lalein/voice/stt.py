@@ -1,5 +1,5 @@
-"""Local Japanese speech-to-text: faster-whisper on CUDA (Linux), mlx-whisper on Apple Silicon
-(Mac), faster-whisper on CUDA or else the CPU (Windows).
+"""Local Japanese speech-to-text: mlx-whisper on Apple Silicon (Mac), faster-whisper on CUDA or
+else the CPU (Linux and Windows).
 
 Windows: the cuBLAS/cuDNN DLLs come from the ``nvidia-cublas-cu12`` / ``nvidia-cudnn-cu12`` wheels
 (``site-packages/nvidia/*/bin``). CTranslate2 loads them by name at run time, so those
@@ -8,7 +8,8 @@ directories go on the DLL search path (``os.add_dll_directory``) and on PATH (a 
 CTranslate2's Windows wheel ships its own ``cudnn64_9.dll`` (9.10.2.21), which loads the cuDNN
 sub-libraries from PATH and refuses ones of another version: pyproject pins ``nvidia-cudnn-cu12``
 to that version on Windows. A PC without an NVIDIA GPU (no CUDA device), or one where CUDA
-fails to run a first, silent transcription, gets the CPU with int8 weights: slower, but it works.
+fails to run a first, silent transcription, gets the CPU with int8 weights and one thread per
+physical core (about): slower, but it works.
 """
 
 import ctypes
@@ -43,7 +44,10 @@ def _preload_cuda_libs() -> None:
     ):
         for name in names:
             for path in glob.glob(os.path.join(root, pkg, "lib", name)):
-                ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+                try:
+                    ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+                except OSError as e:  # a PC without CUDA: speech recognition runs on the CPU
+                    log.debug("cannot preload %s (%s)", path, e)
 
 
 def cuda_dll_dirs(purelib: str) -> list[str]:
@@ -120,10 +124,12 @@ class Transcriber:
         model: str = FASTER_WHISPER_MODEL,
         device: str = "cuda",
         compute_type: str = "float16",
+        cpu_threads: int = 0,
     ) -> None:
         from faster_whisper import WhisperModel
 
-        self._model = WhisperModel(model, device=device, compute_type=compute_type)
+        self._model = WhisperModel(model, device=device, compute_type=compute_type,
+                                   cpu_threads=cpu_threads)
 
     def transcribe_detailed(self, audio: np.ndarray) -> Transcription:
         """audio: 16 kHz mono float32."""
@@ -168,10 +174,16 @@ def _cuda_device_count() -> int:
     return ctranslate2.get_cuda_device_count()
 
 
-def windows_transcriber(factory: Callable[..., Any] = Transcriber,
-                        cuda_device_count: Callable[[], int] = _cuda_device_count) -> Any:
-    """Windows: CUDA (float16) when there is a CUDA device and it transcribes a second of
-    silence (cuBLAS/cuDNN are loaded on the first run, not with the model), else the CPU."""
+def cpu_threads(cpu_count: Callable[[], int | None] = os.cpu_count) -> int:
+    """Threads for Whisper on the CPU: about one per physical core (half the logical CPUs), at
+    least 4 (CTranslate2's own default) and at most 8 (more barely helps one short utterance)."""
+    return min(8, max(4, (cpu_count() or 0) // 2))
+
+
+def device_transcriber(factory: Callable[..., Any] = Transcriber,
+                       cuda_device_count: Callable[[], int] = _cuda_device_count) -> Any:
+    """Linux and Windows: CUDA (float16) when there is a CUDA device and it transcribes a second
+    of silence (cuBLAS/cuDNN are loaded on the first run, not with the model), else the CPU."""
     try:
         count = cuda_device_count()
     except Exception as e:  # noqa: BLE001 -- no driver, a broken install: the CPU still works
@@ -182,11 +194,11 @@ def windows_transcriber(factory: Callable[..., Any] = Transcriber,
             t = factory(device="cuda", compute_type="float16")
             t.transcribe(np.zeros(16000, np.float32))
             return t
-        except Exception as e:  # noqa: BLE001 -- e.g. a cuBLAS/cuDNN DLL that will not load
+        except Exception as e:  # noqa: BLE001 -- e.g. a cuBLAS/cuDNN library that will not load
             log.warning("speech recognition on CUDA failed (%s); using the CPU (int8)", e)
     else:
         log.info("no CUDA device; speech recognition runs on the CPU (int8)")
-    return factory(device="cpu", compute_type="int8")
+    return factory(device="cpu", compute_type="int8", cpu_threads=cpu_threads())
 
 
 # sherpa-onnx backends (the optional ``sherpa`` extra): the Hugging Face repo and the int8 files.
@@ -256,9 +268,7 @@ def make_transcriber(system: str | None = None, backend: str = "whisper"):
     sys_ = system or _system()
     if sys_ == "mac":
         return MlxTranscriber()
-    if sys_ == "windows":
-        return windows_transcriber()
-    return Transcriber()
+    return device_transcriber()
 
 
 # What faster_whisper.utils.download_model fetches of FASTER_WHISPER_REPO (its allow_patterns):

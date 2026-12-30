@@ -1,4 +1,8 @@
-"""Pinned, checksummed install of the VOICEVOX engine (Linux NVIDIA / macOS arm64 / Windows x64).
+"""Pinned, checksummed install of the VOICEVOX engine (Linux NVIDIA or CPU / macOS arm64 / Windows x64).
+
+Linux gets the NVIDIA build when ``nvidia-smi`` finds a GPU and the CPU build otherwise
+(``lalein engine install --cpu`` asks for the CPU build). Which one is installed is written
+beside the engine (``FLAVOR_MARKER``), so the systemd unit can leave out ``--use_gpu``.
 
 Linux and macOS get the ``.7z`` archives, unpacked with bsdtar (libarchive). Windows gets the
 DirectML ``.vvpp``: DirectML runs on any DirectX 12 GPU (NVIDIA, AMD, Intel) and falls back to
@@ -57,6 +61,7 @@ ENGINE: dict = {
 ZIP_SUFFIXES = (".vvpp", ".zip")
 
 MARKER = ".zundamon-engine-version"
+FLAVOR_MARKER = ".lalein-engine-flavor"
 
 
 class ChecksumError(RuntimeError):
@@ -172,6 +177,29 @@ def archive_root(out: Path, system: str) -> Path:
     return out
 
 
+def linux_flavor(nvidia: Callable[[], bool] | None = None) -> str:
+    """The Linux build for this PC: ``linux`` (NVIDIA) or ``linux-cpu``."""
+    return "linux" if (nvidia or platform.has_nvidia_gpu)() else "linux-cpu"
+
+
+def installed_flavor(system: str, dest: Path | None = None) -> str | None:
+    """The build installed in ``dest`` (``linux``, ``linux-cpu``, ...), None when not written
+    (an install from before this was recorded, or none)."""
+    f = (Path(dest) if dest else default_dest(system)) / FLAVOR_MARKER
+    try:
+        return f.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def uses_gpu(system: str, dest: Path | None = None,
+             nvidia: Callable[[], bool] | None = None) -> bool:
+    """Linux: whether to start the engine with ``--use_gpu`` (the NVIDIA build). An install that
+    did not record its build is the NVIDIA one if this PC has an NVIDIA GPU, as before."""
+    flavor = installed_flavor(system, dest)
+    return flavor == "linux" if flavor else (nvidia or platform.has_nvidia_gpu)()
+
+
 def _swap_in(new: Path, dest: Path, tmp: Path) -> None:
     """Replace dest with new; the old install is kept aside and restored if the move fails."""
     old = tmp / "old"
@@ -199,16 +227,21 @@ def install_engine(
     extract: Callable[[Sequence[Path], Path, str], None] = extract_archive,
     check: Callable[[Path], None] = check_runs,
     progress: Progress | None = None,
+    nvidia: Callable[[], bool] | None = None,
 ) -> Path:
     """Download, verify and unpack the pinned engine into ``dest`` (nothing to do when it is
-    there already). With ``progress`` the download goes ``fetch(url, path, report)``."""
+    there already). With ``progress`` the download goes ``fetch(url, path, report)``. On Linux
+    without ``flavor`` the build follows the GPU (``linux_flavor``)."""
     dest = Path(dest) if dest else default_dest(system)
     if _installed(dest, system):
         print(f"VOICEVOX engine {ENGINE['version']} already installed: {dest}")
         return dest
     if flavor == "linux-cpu" and system != "linux":
         raise ValueError("--cpu is only available on Linux")
-    parts_spec = ENGINE[flavor or system]
+    if flavor is None and system == "linux":
+        flavor = linux_flavor(nvidia)
+    flavor = flavor or system
+    parts_spec = ENGINE[flavor]
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=".engine-dl.", dir=dest.parent))
     try:
@@ -242,8 +275,9 @@ def install_engine(
             progress("check", 0, 0)
         check(root / run_name(system))
         (root / MARKER).write_text(ENGINE["version"], encoding="utf-8")
+        (root / FLAVOR_MARKER).write_text(flavor, encoding="utf-8")
         _swap_in(root, dest, tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"VOICEVOX engine {ENGINE['version']} installed: {dest}")
+    print(f"VOICEVOX engine {ENGINE['version']} ({flavor}) installed: {dest}")
     return dest
