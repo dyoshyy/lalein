@@ -254,18 +254,53 @@ class SherpaTranscriber:
         return self.transcribe_detailed(audio).text
 
 
+def fetch_missing_model(backend: str, run: Callable[..., Any] | None = None,
+                        cached: Callable[[str], bool] | None = None) -> bool:
+    """Fetch ``backend``'s model when it is not in the cache yet; True when it is there after.
+    An install updated from 0.7 (Whisper was the default) has no SenseVoice model, and the
+    Linux unit sets ``HF_HUB_OFFLINE=1``, which huggingface_hub reads once at import: so the
+    download runs in a child Python without it. No network (at login, say): False, and the
+    caller falls back to Whisper until the next start."""
+    import subprocess
+
+    def in_cache(b: str) -> bool:
+        try:
+            download_model(local_only=True, backend=b)
+            return True
+        except Exception:  # noqa: BLE001 -- not cached (LocalEntryNotFoundError) or no hub
+            return False
+
+    is_cached = cached or in_cache
+    if is_cached(backend):
+        return True
+    log.info("the %s model is not downloaded yet; fetching it", backend)
+    env = {k: v for k, v in os.environ.items() if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
+    code = f"from lalein.voice.stt import download_model; download_model(backend={backend!r})"
+    try:
+        r = (run or subprocess.run)([sys.executable, "-c", code], env=env, capture_output=True,
+                                    text=True, timeout=900)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.error("fetching the %s model failed (%s)", backend, e)
+        return False
+    if r.returncode != 0:
+        log.error("fetching the %s model failed: %s", backend, (r.stderr or "").strip()[-500:])
+        return False
+    return is_cached(backend)
+
+
 def make_transcriber(system: str | None = None, backend: str = "sensevoice"):
     """The recognizer for ``backend``: a sherpa-onnx one (``sensevoice``, the default, or
     ``reazonspeech``), or Whisper, which is also what a sherpa model that will not load falls
-    back to."""
+    back to. A sherpa model that is not downloaded yet is fetched first (``fetch_missing_model``)."""
     from lalein.core.platform import system as _system
 
     if backend in SHERPA_MODELS:
         try:
+            if not fetch_missing_model(backend):
+                raise RuntimeError("its model is not downloaded (no network?)")
             return SherpaTranscriber(backend)
         except ImportError:
-            log.error("stt_backend %r needs sherpa-onnx (install lalein[sherpa]); using Whisper",
-                      backend)
+            log.error("stt_backend %r needs sherpa-onnx (reinstall lalein); using Whisper", backend)
         except Exception as e:  # noqa: BLE001 -- offline, a bad download: Whisper still works
             log.error("stt_backend %r failed to load (%s); using Whisper", backend, e)
     sys_ = system or _system()

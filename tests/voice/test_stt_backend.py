@@ -5,6 +5,8 @@ import numpy as np
 
 from lalein.voice import stt
 
+REAL_FETCH_MISSING_MODEL = stt.fetch_missing_model  # before the autouse fixture replaces it
+
 
 def test_make_transcriber_picks_backend(monkeypatch):
     class FakeLinux:
@@ -178,14 +180,14 @@ def test_make_transcriber_defaults_to_sensevoice_and_still_picks_whisper(monkeyp
     assert FakeSherpa.made == ["reazonspeech"]
 
 
-def test_missing_sherpa_extra_falls_back_to_whisper(monkeypatch, caplog):
+def test_missing_sherpa_onnx_falls_back_to_whisper(monkeypatch, caplog):
     def not_installed(backend):
         raise ImportError("No module named 'sherpa_onnx'")
 
     monkeypatch.setattr(stt, "device_transcriber", lambda: "whisper")
     monkeypatch.setattr(stt, "SherpaTranscriber", not_installed)
     assert stt.make_transcriber("linux", backend="sensevoice") == "whisper"
-    assert "lalein[sherpa]" in caplog.text
+    assert "needs sherpa-onnx" in caplog.text
 
 
 def test_sherpa_transcriber_pads_k2_and_returns_the_text(monkeypatch):
@@ -263,3 +265,45 @@ def test_filter_works_on_sherpa_output_without_metrics():
     assert run(voiced) == "今日の天気を教えて"  # no metrics and not speaking: kept
     tracker.started("今日の天気を教えてあげます")
     assert run(voiced) == "" and drops[-1] == "echo"
+
+
+def test_a_cached_model_is_not_fetched():
+    ran = []
+    assert REAL_FETCH_MISSING_MODEL("sensevoice", run=lambda *a, **k: ran.append(a), cached=lambda b: True)
+    assert ran == []
+
+
+def test_a_missing_model_is_fetched_in_a_child_without_offline_mode(monkeypatch):
+    import subprocess
+    import types
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    seen = {}
+    state = {"cached": False}
+
+    def run(argv, **kw):
+        seen["argv"], seen["env"] = argv, kw["env"]
+        state["cached"] = True
+        return types.SimpleNamespace(returncode=0, stderr="")
+
+    assert REAL_FETCH_MISSING_MODEL("sensevoice", run=run, cached=lambda b: state["cached"])
+    assert "HF_HUB_OFFLINE" not in seen["env"]
+    assert "backend='sensevoice'" in seen["argv"][-1]
+
+    def fails(argv, **kw):
+        return types.SimpleNamespace(returncode=1, stderr="ConnectionError: huggingface.co")
+
+    assert not REAL_FETCH_MISSING_MODEL("sensevoice", run=fails, cached=lambda b: False)
+
+    def hangs(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, 900)
+
+    assert not REAL_FETCH_MISSING_MODEL("sensevoice", run=hangs, cached=lambda b: False)
+
+
+def test_no_model_and_no_network_falls_back_to_whisper(monkeypatch, caplog):
+    monkeypatch.setattr(stt, "fetch_missing_model", lambda backend: False)
+    monkeypatch.setattr(stt, "SherpaTranscriber", lambda b: 1 / 0)
+    monkeypatch.setattr(stt, "device_transcriber", lambda: "whisper")
+    assert stt.make_transcriber("linux") == "whisper"
+    assert "not downloaded" in caplog.text
