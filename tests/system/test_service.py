@@ -294,3 +294,36 @@ def test_install_services_linux_asks_the_installed_engine_for_the_gpu(tmp_path):
     service.install_services("linux", run=Runner(), home=home)
     unit = (home / ".config/systemd/user/voicevox.service").read_text(encoding="utf-8")
     assert "--use_gpu" not in unit and "--port 50021" in unit
+
+
+def test_the_daemon_unit_finds_claude_wherever_it_is():
+    from importlib import resources
+
+    template = (resources.files("lalein") / "assets" / "systemd" / "lalein.service").read_text(encoding="utf-8")
+    path = service.unit_path("/home/u/.local/state/omarchy/agent-accounts/bin/claude",
+                             "/usr/share/omarchy/bin:/usr/bin:/home/u/.local/bin")
+    unit = service.render_unit(template, "/home/u/.local/bin/lalein", extra_path=path)
+    line = next(x for x in unit.splitlines() if x.startswith("Environment=PATH="))
+    dirs = line.removeprefix("Environment=PATH=").split(":")
+    assert dirs[0] == "/home/u/.local/state/omarchy/agent-accounts/bin"  # claude's folder first
+    assert dirs[1:5] == ["%h/.local/share/mise/shims", "%h/.local/bin", "/usr/local/bin", "/usr/bin"]
+    assert dirs[5:] == ["/usr/share/omarchy/bin", "/home/u/.local/bin"]  # the setup's PATH, no repeats
+    # the engine's unit has no PATH to change
+    vv = (resources.files("lalein") / "assets" / "systemd" / "voicevox.service").read_text(encoding="utf-8")
+    assert service.render_unit(vv, "/e/lalein", extra_path=path) == vv
+    assert service.unit_path(None, "") == []
+
+
+def test_manager_path_reads_the_user_managers_environment():
+    import subprocess
+    import types
+
+    out = "HOME=/home/u\nPATH=/usr/share/omarchy/bin:/usr/bin\nLANG=ja_JP.UTF-8\n"
+    assert service.manager_path(lambda *a, **k: types.SimpleNamespace(returncode=0, stdout=out)) == \
+        "/usr/share/omarchy/bin:/usr/bin"
+    assert service.manager_path(lambda *a, **k: types.SimpleNamespace(returncode=1, stdout=out)) == ""
+
+    def missing(*a, **k):
+        raise FileNotFoundError("systemctl")
+
+    assert service.manager_path(missing) == ""

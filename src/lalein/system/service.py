@@ -317,11 +317,47 @@ def uninstall_services(
         (home / ICON).unlink(missing_ok=True)
 
 
-def render_unit(text: str, exe: str | None, use_gpu: bool = True) -> str:
+def manager_path(run: Callable[..., Any] = subprocess.run) -> str:
+    """The systemd user manager's ``PATH`` (``systemctl --user show-environment``), "" if unknown:
+    the stable one of the session, unlike the PATH of the terminal that runs the setup."""
+    try:
+        r = run(["systemctl", "--user", "show-environment"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    for line in (r.stdout or "").splitlines() if r.returncode == 0 else []:
+        if line.startswith("PATH="):
+            return line.removeprefix("PATH=")
+    return ""
+
+
+def unit_path(claude: str | None, environ_path: str) -> list[str]:
+    """What the daemon's unit adds to its ``PATH``: the folder of ``claude`` first (it may be a
+    wrapper anywhere, Omarchy's for one), then the user manager's PATH (what such a wrapper runs
+    may be on it). The unit keeps its own folders too: at login the manager may not have them yet."""
+    dirs = [str(PurePosixPath(claude).parent)] if claude else []
+    return dirs + [d for d in environ_path.split(":") if d]
+
+
+def render_unit(text: str, exe: str | None, use_gpu: bool = True,
+                extra_path: list[str] | None = None) -> str:
     """The daemon's unit with ``exe`` in it: ``ExecStart`` runs it, and ``WorkingDirectory`` is
     its checkout (``<checkout>/.venv/bin/lalein``) or the home directory (a uv tool). The
     engine's unit (``voicevox.service``) loses ``--use_gpu`` when the CPU build is installed;
-    otherwise it comes back as it is."""
+    otherwise it comes back as it is. ``extra_path`` goes into the daemon's ``PATH``: ``claude``'s
+    folder in front, the rest after the unit's own folders."""
+    if extra_path and "daemon" in text:
+        out = []
+        for line in text.splitlines(keepends=True):
+            if line.startswith("Environment=PATH="):
+                end = "\n" if line.endswith("\n") else ""
+                own = line.strip().removeprefix("Environment=PATH=").split(":")
+                merged: list[str] = []
+                for d in [extra_path[0], *own, *extra_path[1:]]:
+                    if d and d not in merged:
+                        merged.append(d)
+                line = "Environment=PATH=" + ":".join(merged) + end
+            out.append(line)
+        text = "".join(out)
     if not use_gpu:
         text = "".join(line.replace(" --use_gpu", "") if line.startswith("ExecStart=") else line
                        for line in text.splitlines(keepends=True))
@@ -341,7 +377,9 @@ def render_unit(text: str, exe: str | None, use_gpu: bool = True) -> str:
 
 
 def _install_linux(run, home: Path, unit_src: Path | None, exe: str | None = None,
-                   use_gpu: Callable[[Path], bool] = lambda d: engine.uses_gpu("linux", d)) -> None:
+                   use_gpu: Callable[[Path], bool] = lambda d: engine.uses_gpu("linux", d),
+                   which: Callable[[str], str | None] = shutil.which,
+                   environ_path: str | None = None) -> None:
     dest = home / ".config" / "systemd" / "user"
     if all((dest / n).exists() for n in UNITS):
         print("systemd units already installed; nothing to do")
@@ -349,9 +387,10 @@ def _install_linux(run, home: Path, unit_src: Path | None, exe: str | None = Non
     src = unit_src or Path(str(resources.files("lalein") / "assets" / "systemd"))
     dest.mkdir(parents=True, exist_ok=True)
     gpu = use_gpu(home / ".local" / "share" / platform.APP / "voicevox_engine")  # the unit's %h path
+    path = unit_path(which("claude"), environ_path if environ_path is not None else manager_path(run))
     for n in UNITS:
         if not (dest / n).exists():
-            (dest / n).write_text(render_unit((src / n).read_text(encoding="utf-8"), exe, gpu),
+            (dest / n).write_text(render_unit((src / n).read_text(encoding="utf-8"), exe, gpu, path),
                                   encoding="utf-8")
     run(["systemctl", "--user", "daemon-reload"], check=True)
     run(["systemctl", "--user", "enable", "--now", *UNITS], check=True)

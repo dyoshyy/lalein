@@ -21,6 +21,8 @@ jobs:
           enable-cache: true
       - run: uv sync --locked --python 3.12
       - run: uv run --no-sync python -m pytest -v --tb=short -rfE
+      - name: The VAD's and the recognizer's runtimes load together
+        run: uv run --no-sync python -c "import onnxruntime, sherpa_onnx; print(onnxruntime.__version__, sherpa_onnx.__file__)"
       - name: CLI entry points start
         run: |
           uv run --no-sync lalein --version
@@ -35,6 +37,8 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked --python 3.12
+      - name: The VAD's and the recognizer's runtimes load together
+        run: uv run --no-sync python -c "import onnxruntime, sherpa_onnx; print(onnxruntime.__version__, sherpa_onnx.__file__)"
       - run: >-
           uv run --no-sync python -m pytest -v --tb=short -rfE
           tests/ui/test_character_native.py tests/ui/test_quartz_canvas.py tests/ui/test_looks.py
