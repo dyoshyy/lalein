@@ -206,7 +206,7 @@ def _os_lines(system: str, run: Callable[..., Any],
         lines.append(f"GPU: {gpus or err}")
         count, err = _try(cuda_devices)
         lines.append(f"CUDA デバイス: {err}" if count is None else
-                     f"CUDA デバイス: {count}（音声認識は {'CUDA' if count else 'CPU（int8、遅め）'}）")
+                     f"CUDA デバイス: {count}（Whisper を選んだときは {'CUDA' if count else 'CPU（int8、遅め）'}）")
     elif system == "mac":
         ver = std_platform.mac_ver()[0] or "?"
         chip, _ = _try(lambda: run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
@@ -218,7 +218,7 @@ def _os_lines(system: str, run: Callable[..., Any],
         lines.append(f"{u.system} {u.release} ({u.machine})")
         count, err = _try(cuda_devices)
         lines.append(f"CUDA デバイス: {err}" if count is None else
-                     f"CUDA デバイス: {count}（音声認識は {'CUDA' if count else 'CPU（int8、遅め）'}）")
+                     f"CUDA デバイス: {count}（Whisper を選んだときは {'CUDA' if count else 'CPU（int8、遅め）'}）")
         from lalein.system import engine
 
         flavor = engine.installed_flavor(system)

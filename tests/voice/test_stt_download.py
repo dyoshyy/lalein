@@ -18,7 +18,7 @@ def snapshots(monkeypatch):
 
 
 def test_linux_fetches_what_faster_whisper_loads(snapshots):
-    assert stt.download_model("linux") == f"/cache/{stt.FASTER_WHISPER_REPO}"
+    assert stt.download_model("linux", backend="whisper") == f"/cache/{stt.FASTER_WHISPER_REPO}"
     repo, kw = snapshots[0]
     assert repo == stt.FASTER_WHISPER_REPO
     assert kw["allow_patterns"] == list(stt.FASTER_WHISPER_FILES) and kw["local_files_only"] is False
@@ -35,13 +35,13 @@ def test_faster_whisper_files_match_its_own_download():
 
 
 def test_mac_fetches_the_mlx_repo_and_local_only_is_passed(snapshots):
-    stt.download_model("mac", local_only=True)
+    stt.download_model("mac", local_only=True, backend="whisper")
     repo, kw = snapshots[0]
     assert repo == stt.MLX_MODEL and kw == {"local_files_only": True}
 
 
 def test_progress_goes_through_a_tqdm_class(snapshots):
-    stt.download_model("windows", progress=lambda d, t: None)
+    stt.download_model("windows", progress=lambda d, t: None, backend="whisper")
     assert isinstance(snapshots[0][1]["tqdm_class"], type)
 
 
@@ -70,3 +70,23 @@ def test_byte_progress_without_totals_reports_none():
     bar.update(5)
     assert seen == [(5, None)]
     bar.close()
+
+
+@pytest.mark.parametrize("backend", ["sensevoice", "reazonspeech"])
+def test_a_sherpa_backend_fetches_only_the_files_it_loads(snapshots, backend):
+    spec = stt.SHERPA_MODELS[backend]
+    for system in ("linux", "mac", "windows"):
+        assert stt.download_model(system, backend=backend) == f"/cache/{spec['repo']}"
+    assert {(r, tuple(kw["allow_patterns"])) for r, kw in snapshots} == {
+        (spec["repo"], tuple(spec["files"].values()))}
+
+
+def test_without_a_backend_it_fetches_the_configured_one(snapshots, monkeypatch, tmp_path):
+    from lalein.core import config
+
+    monkeypatch.setattr(config, "load_config", lambda: config.Config())
+    stt.download_model("linux")
+    assert snapshots[0][0] == stt.SHERPA_MODELS["sensevoice"]["repo"]
+    monkeypatch.setattr(config, "load_config", lambda: config.Config(stt_backend="whisper"))
+    stt.download_model("linux")
+    assert snapshots[1][0] == stt.FASTER_WHISPER_REPO

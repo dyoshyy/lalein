@@ -25,7 +25,7 @@
   "prereq.bubble": {"ja": "まずはボクの準備をするのだ！", "en": "First, let me get ready!"},
   "prereq.engine": {"ja": "声のエンジン（VOICEVOX）", "en": "Voice engine (VOICEVOX)"},
   "prereq.engine_about": {"ja": "ずんだもんの声を作るソフトです。", "en": "Makes Zundamon's voice."},
-  "prereq.model": {"ja": "文字起こしのモデル（Whisper）", "en": "Speech-to-text model (Whisper)"},
+  "prereq.model": {"ja": "文字起こしのモデル", "en": "Speech-to-text model"},
   "prereq.model_about": {"ja": "話した声を文字にします。音声はこのパソコンの外に出ません。", "en": "Turns what you say into text. Your audio never leaves this computer."},
   "prereq.intro": {"ja": "はじめての設定では、あわせて数 GB をダウンロードします（10〜20 分ほど）。終わるのを待たずに次へ進めます。ダウンロードは裏で続きます。", "en": "The first setup downloads a few GB in all (10–20 minutes or so). No need to wait: go on, and the download keeps going in the background."},
   "prereq.retry": {"ja": "もう一度ダウンロードする", "en": "Download again"},

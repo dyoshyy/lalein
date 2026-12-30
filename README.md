@@ -79,7 +79,9 @@ push, she asks you out loud first. Anything other than a clear "yes" cancels.
 - Voice: [VOICEVOX](https://voicevox.hiroshiba.jp/) and **Zundamon (ずんだもん)**. Follow the
   [VOICEVOX terms](https://voicevox.hiroshiba.jp/term/) and each character's own terms. Published audio needs a
   credit such as **「VOICEVOX:ずんだもん」**. VOICEVOX is not bundled; the installer downloads the official release.
-- VAD: [Silero VAD](https://github.com/snakers4/silero-vad) (MIT). Speech-to-text: Whisper via faster-whisper / mlx-whisper.
+- VAD: [Silero VAD](https://github.com/snakers4/silero-vad) (MIT). Speech-to-text: [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)
+  ([FunASR model license](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)) through
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0); optionally ReazonSpeech or Whisper (`stt_backend`).
 - [MIT](LICENSE) © 2026 dyoshyy. The license covers this code only, not VOICEVOX, its voices or the character.
 
 Settings, file locations, the Windows service and troubleshooting are in [docs/reference.md](docs/reference.md).
@@ -152,5 +154,6 @@ Linux では、PipeWire と systemd のユーザーセッションも必要で�
 
 音声は [VOICEVOX](https://voicevox.hiroshiba.jp/) とずんだもんです。[利用規約](https://voicevox.hiroshiba.jp/term/)とキャラクターごとの規約に従ってください。
 音声を公開するときは「VOICEVOX:ずんだもん」のように表記してください。ライセンスは [MIT](LICENSE) です。
+文字起こしは [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)（[FunASR のモデルライセンス](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)）を [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) で動かしています。`stt_backend` で ReazonSpeech や Whisper にも切り替えられます。
 
 設定の一覧、ファイルの置き場所、Windows の常駐の仕組み、うまくいかないときの対処は [docs/reference.md](docs/reference.md) にあります。

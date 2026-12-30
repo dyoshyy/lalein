@@ -15,8 +15,8 @@ def test_make_transcriber_picks_backend(monkeypatch):
 
     monkeypatch.setattr(stt, "device_transcriber", FakeLinux)
     monkeypatch.setattr(stt, "MlxTranscriber", FakeMac)
-    assert isinstance(stt.make_transcriber("mac"), FakeMac)
-    assert isinstance(stt.make_transcriber("linux"), FakeLinux)
+    assert isinstance(stt.make_transcriber("mac", backend="whisper"), FakeMac)
+    assert isinstance(stt.make_transcriber("linux", backend="whisper"), FakeLinux)
 
 
 def test_mlx_transcriber_calls_mlx_with_japanese(monkeypatch):
@@ -41,8 +41,8 @@ def test_mlx_transcriber_calls_mlx_with_japanese(monkeypatch):
 
 def test_make_transcriber_on_linux_and_windows_goes_through_the_device_choice(monkeypatch):
     monkeypatch.setattr(stt, "device_transcriber", lambda: "chosen")
-    assert stt.make_transcriber("windows") == "chosen"
-    assert stt.make_transcriber("linux") == "chosen"
+    assert stt.make_transcriber("windows", backend="whisper") == "chosen"
+    assert stt.make_transcriber("linux", backend="whisper") == "chosen"
 
 
 def _site(tmp_path, *pkgs):
@@ -166,11 +166,13 @@ class FakeSherpa:
     made: list = []
 
 
-def test_make_transcriber_defaults_to_whisper_and_picks_sherpa(monkeypatch):
+def test_make_transcriber_defaults_to_sensevoice_and_still_picks_whisper(monkeypatch):
     FakeSherpa.made = []
     monkeypatch.setattr(stt, "device_transcriber", lambda: "whisper")
     monkeypatch.setattr(stt, "SherpaTranscriber", FakeSherpa)
-    assert stt.make_transcriber("linux") == "whisper"
+    assert isinstance(stt.make_transcriber("linux"), FakeSherpa)
+    assert FakeSherpa.made == ["sensevoice"]
+    FakeSherpa.made = []
     assert stt.make_transcriber("linux", backend="whisper") == "whisper"
     assert isinstance(stt.make_transcriber("linux", backend="reazonspeech"), FakeSherpa)
     assert FakeSherpa.made == ["reazonspeech"]

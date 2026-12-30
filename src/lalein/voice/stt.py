@@ -254,7 +254,10 @@ class SherpaTranscriber:
         return self.transcribe_detailed(audio).text
 
 
-def make_transcriber(system: str | None = None, backend: str = "whisper"):
+def make_transcriber(system: str | None = None, backend: str = "sensevoice"):
+    """The recognizer for ``backend``: a sherpa-onnx one (``sensevoice``, the default, or
+    ``reazonspeech``), or Whisper, which is also what a sherpa model that will not load falls
+    back to."""
     from lalein.core.platform import system as _system
 
     if backend in SHERPA_MODELS:
@@ -320,8 +323,10 @@ def byte_progress_tqdm(report) -> type:
     return _Bytes
 
 
-def download_model(system: str | None = None, *, progress=None, local_only: bool = False) -> str:
-    """Fetch the speech model into the Hugging Face cache (no GPU, nothing loaded); returns its path.
+def download_model(system: str | None = None, *, progress=None, local_only: bool = False,
+                   backend: str | None = None) -> str:
+    """Fetch the speech model of ``backend`` (None: the one in config.toml) into the Hugging Face
+    cache (no GPU, nothing loaded); returns its path.
 
     ``progress(done, total)`` gets the bytes of the whole model as they arrive (the setup page's
     bar; total None until the sizes are known). ``local_only`` only looks in the cache: it
@@ -334,6 +339,13 @@ def download_model(system: str | None = None, *, progress=None, local_only: bool
     kw: dict = {"local_files_only": local_only}
     if progress is not None:
         kw["tqdm_class"] = byte_progress_tqdm(progress)
+    if backend is None:
+        from lalein.core.config import load_config
+
+        backend = load_config().stt_backend
+    if backend in SHERPA_MODELS:  # the files SherpaTranscriber asks hf_hub_download for
+        spec = SHERPA_MODELS[backend]
+        return snapshot_download(spec["repo"], allow_patterns=list(spec["files"].values()), **kw)
     if (system or _system()) == "mac":
         return snapshot_download(MLX_MODEL, **kw)  # what mlx_whisper loads (the whole repo)
     return snapshot_download(FASTER_WHISPER_REPO, allow_patterns=list(FASTER_WHISPER_FILES), **kw)

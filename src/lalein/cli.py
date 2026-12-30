@@ -14,8 +14,8 @@ USAGE = ("usage: lalein setup [--cli] | lalein doctor | lalein uninstall"
          " | lalein engine install [--cpu] | lalein models download | lalein migrate"
          " | lalein audio install|uninstall|output [choice]")
 TEXT = {  # lalein.core.i18n: the display language
-    "model_fetching": {"ja": "文字起こしのモデルを取得しています（初回は数 GB あり、時間がかかります）…",
-                       "en": "Downloading the speech-to-text model (several GB the first time; this takes a while)…"},
+    "model_fetching": {"ja": "文字起こしのモデルを取得しています（初回は時間がかかります）…",
+                       "en": "Downloading the speech-to-text model (this takes a while the first time)…"},
     "model_failed": {"ja": "モデルを取得できませんでした: {error}", "en": "Couldn't download the model: {error}"},
     "model_ready": {"ja": "モデルの準備ができました: {path}", "en": "The model is ready: {path}"},
 }

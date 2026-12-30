@@ -213,7 +213,7 @@ main() {
   step "$(msg "音声エンジンを入れます（数 GB あります）" "Installing the voice engine (a few GB)")"
   run lalein engine install
 
-  step "$(msg "文字起こしのモデルを取得します（数 GB あります）" "Downloading the speech recognition model (a few GB)")"
+  step "$(msg "文字起こしのモデルを取得します" "Downloading the speech recognition model")"
   run lalein models download
 
   # 対話。curl | sh では stdin がパイプなので端末を直接つなぐ
