@@ -1,5 +1,5 @@
-"""Local Japanese speech-to-text: faster-whisper on CUDA (Linux), mlx-whisper on Apple Silicon
-(Mac), faster-whisper on CUDA or else the CPU (Windows).
+"""Local Japanese speech-to-text: mlx-whisper on Apple Silicon (Mac), faster-whisper on CUDA or
+else the CPU (Linux and Windows).
 
 Windows: the cuBLAS/cuDNN DLLs come from the ``nvidia-cublas-cu12`` / ``nvidia-cudnn-cu12`` wheels
 (``site-packages/nvidia/*/bin``). CTranslate2 loads them by name at run time, so those
@@ -8,7 +8,8 @@ directories go on the DLL search path (``os.add_dll_directory``) and on PATH (a 
 CTranslate2's Windows wheel ships its own ``cudnn64_9.dll`` (9.10.2.21), which loads the cuDNN
 sub-libraries from PATH and refuses ones of another version: pyproject pins ``nvidia-cudnn-cu12``
 to that version on Windows. A PC without an NVIDIA GPU (no CUDA device), or one where CUDA
-fails to run a first, silent transcription, gets the CPU with int8 weights: slower, but it works.
+fails to run a first, silent transcription, gets the CPU with int8 weights and one thread per
+physical core (about): slower, but it works.
 """
 
 import ctypes
@@ -43,7 +44,10 @@ def _preload_cuda_libs() -> None:
     ):
         for name in names:
             for path in glob.glob(os.path.join(root, pkg, "lib", name)):
-                ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+                try:
+                    ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+                except OSError as e:  # a PC without CUDA: speech recognition runs on the CPU
+                    log.debug("cannot preload %s (%s)", path, e)
 
 
 def cuda_dll_dirs(purelib: str) -> list[str]:
@@ -120,10 +124,12 @@ class Transcriber:
         model: str = FASTER_WHISPER_MODEL,
         device: str = "cuda",
         compute_type: str = "float16",
+        cpu_threads: int = 0,
     ) -> None:
         from faster_whisper import WhisperModel
 
-        self._model = WhisperModel(model, device=device, compute_type=compute_type)
+        self._model = WhisperModel(model, device=device, compute_type=compute_type,
+                                   cpu_threads=cpu_threads)
 
     def transcribe_detailed(self, audio: np.ndarray) -> Transcription:
         """audio: 16 kHz mono float32."""
@@ -168,10 +174,16 @@ def _cuda_device_count() -> int:
     return ctranslate2.get_cuda_device_count()
 
 
-def windows_transcriber(factory: Callable[..., Any] = Transcriber,
-                        cuda_device_count: Callable[[], int] = _cuda_device_count) -> Any:
-    """Windows: CUDA (float16) when there is a CUDA device and it transcribes a second of
-    silence (cuBLAS/cuDNN are loaded on the first run, not with the model), else the CPU."""
+def cpu_threads(cpu_count: Callable[[], int | None] = os.cpu_count) -> int:
+    """Threads for Whisper on the CPU: about one per physical core (half the logical CPUs), at
+    least 4 (CTranslate2's own default) and at most 8 (more barely helps one short utterance)."""
+    return min(8, max(4, (cpu_count() or 0) // 2))
+
+
+def device_transcriber(factory: Callable[..., Any] = Transcriber,
+                       cuda_device_count: Callable[[], int] = _cuda_device_count) -> Any:
+    """Linux and Windows: CUDA (float16) when there is a CUDA device and it transcribes a second
+    of silence (cuBLAS/cuDNN are loaded on the first run, not with the model), else the CPU."""
     try:
         count = cuda_device_count()
     except Exception as e:  # noqa: BLE001 -- no driver, a broken install: the CPU still works
@@ -182,11 +194,11 @@ def windows_transcriber(factory: Callable[..., Any] = Transcriber,
             t = factory(device="cuda", compute_type="float16")
             t.transcribe(np.zeros(16000, np.float32))
             return t
-        except Exception as e:  # noqa: BLE001 -- e.g. a cuBLAS/cuDNN DLL that will not load
+        except Exception as e:  # noqa: BLE001 -- e.g. a cuBLAS/cuDNN library that will not load
             log.warning("speech recognition on CUDA failed (%s); using the CPU (int8)", e)
     else:
         log.info("no CUDA device; speech recognition runs on the CPU (int8)")
-    return factory(device="cpu", compute_type="int8")
+    return factory(device="cpu", compute_type="int8", cpu_threads=cpu_threads())
 
 
 # sherpa-onnx backends (the optional ``sherpa`` extra): the Hugging Face repo and the int8 files.
@@ -242,23 +254,59 @@ class SherpaTranscriber:
         return self.transcribe_detailed(audio).text
 
 
-def make_transcriber(system: str | None = None, backend: str = "whisper"):
+def fetch_missing_model(backend: str, run: Callable[..., Any] | None = None,
+                        cached: Callable[[str], bool] | None = None) -> bool:
+    """Fetch ``backend``'s model when it is not in the cache yet; True when it is there after.
+    An install updated from 0.7 (Whisper was the default) has no SenseVoice model, and the
+    Linux unit sets ``HF_HUB_OFFLINE=1``, which huggingface_hub reads once at import: so the
+    download runs in a child Python without it. No network (at login, say): False, and the
+    caller falls back to Whisper until the next start."""
+    import subprocess
+
+    def in_cache(b: str) -> bool:
+        try:
+            download_model(local_only=True, backend=b)
+            return True
+        except Exception:  # noqa: BLE001 -- not cached (LocalEntryNotFoundError) or no hub
+            return False
+
+    is_cached = cached or in_cache
+    if is_cached(backend):
+        return True
+    log.info("the %s model is not downloaded yet; fetching it", backend)
+    env = {k: v for k, v in os.environ.items() if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
+    code = f"from lalein.voice.stt import download_model; download_model(backend={backend!r})"
+    try:
+        r = (run or subprocess.run)([sys.executable, "-c", code], env=env, capture_output=True,
+                                    text=True, timeout=900)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.error("fetching the %s model failed (%s)", backend, e)
+        return False
+    if r.returncode != 0:
+        log.error("fetching the %s model failed: %s", backend, (r.stderr or "").strip()[-500:])
+        return False
+    return is_cached(backend)
+
+
+def make_transcriber(system: str | None = None, backend: str = "sensevoice"):
+    """The recognizer for ``backend``: a sherpa-onnx one (``sensevoice``, the default, or
+    ``reazonspeech``), or Whisper, which is also what a sherpa model that will not load falls
+    back to. A sherpa model that is not downloaded yet is fetched first (``fetch_missing_model``)."""
     from lalein.core.platform import system as _system
 
     if backend in SHERPA_MODELS:
         try:
+            if not fetch_missing_model(backend):
+                raise RuntimeError("its model is not downloaded (no network?)")
             return SherpaTranscriber(backend)
         except ImportError:
-            log.error("stt_backend %r needs sherpa-onnx (install lalein[sherpa]); using Whisper",
-                      backend)
+            log.error("stt_backend %r needs sherpa-onnx (reinstall lalein); using Whisper", backend)
         except Exception as e:  # noqa: BLE001 -- offline, a bad download: Whisper still works
             log.error("stt_backend %r failed to load (%s); using Whisper", backend, e)
     sys_ = system or _system()
     if sys_ == "mac":
         return MlxTranscriber()
-    if sys_ == "windows":
-        return windows_transcriber()
-    return Transcriber()
+    return device_transcriber()
 
 
 # What faster_whisper.utils.download_model fetches of FASTER_WHISPER_REPO (its allow_patterns):
@@ -310,8 +358,10 @@ def byte_progress_tqdm(report) -> type:
     return _Bytes
 
 
-def download_model(system: str | None = None, *, progress=None, local_only: bool = False) -> str:
-    """Fetch the speech model into the Hugging Face cache (no GPU, nothing loaded); returns its path.
+def download_model(system: str | None = None, *, progress=None, local_only: bool = False,
+                   backend: str | None = None) -> str:
+    """Fetch the speech model of ``backend`` (None: the one in config.toml) into the Hugging Face
+    cache (no GPU, nothing loaded); returns its path.
 
     ``progress(done, total)`` gets the bytes of the whole model as they arrive (the setup page's
     bar; total None until the sizes are known). ``local_only`` only looks in the cache: it
@@ -324,6 +374,13 @@ def download_model(system: str | None = None, *, progress=None, local_only: bool
     kw: dict = {"local_files_only": local_only}
     if progress is not None:
         kw["tqdm_class"] = byte_progress_tqdm(progress)
+    if backend is None:
+        from lalein.core.config import load_config
+
+        backend = load_config().stt_backend
+    if backend in SHERPA_MODELS:  # the files SherpaTranscriber asks hf_hub_download for
+        spec = SHERPA_MODELS[backend]
+        return snapshot_download(spec["repo"], allow_patterns=list(spec["files"].values()), **kw)
     if (system or _system()) == "mac":
         return snapshot_download(MLX_MODEL, **kw)  # what mlx_whisper loads (the whole repo)
     return snapshot_download(FASTER_WHISPER_REPO, allow_patterns=list(FASTER_WHISPER_FILES), **kw)

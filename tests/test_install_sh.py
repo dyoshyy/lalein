@@ -139,12 +139,19 @@ def test_linux_installs_with_one_line_too(env):
     assert [c for c in calls if c.startswith("lalein")] == ["lalein setup"]
 
 
-@pytest.mark.parametrize("gpu, systemd, says", [(False, True, "NVIDIA"), (True, False, "systemd")])
-def test_linux_needs_an_nvidia_gpu_and_a_systemd_user_session(env, gpu, systemd, says):
-    _linux(env, gpu=gpu, systemd=systemd)
+def test_linux_needs_a_systemd_user_session(env):
+    _linux(env, systemd=False)
     r = env.run()
-    assert r.returncode != 0 and says in r.stdout + r.stderr
+    assert r.returncode != 0 and "systemd" in r.stdout + r.stderr
     assert not any(c.startswith("uv ") for c in env.calls())
+
+
+def test_linux_without_an_nvidia_gpu_installs_for_the_cpu(env):
+    _linux(env, gpu=False)
+    r = env.run(ZJ_VERSION="v0.7.0")
+    assert r.returncode == 0, r.stderr
+    assert "CPU" in r.stdout
+    assert [c for c in env.calls() if c.startswith("lalein")] == ["lalein setup"]
 
 
 def test_linux_on_arm_is_refused(env):

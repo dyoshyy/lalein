@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from helpers import resample_24k_to_16k
 
-from lalein.voice.stt import Transcriber
+from lalein.voice.stt import make_transcriber
 from lalein.voice.text import is_hallucination
 from lalein.voice.tts import Voicevox
 
@@ -13,7 +13,7 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture(scope="module")
 def transcriber():
-    return Transcriber()
+    return make_transcriber(backend="whisper")  # CUDA, or the CPU without an NVIDIA GPU
 
 
 async def _speech() -> np.ndarray:

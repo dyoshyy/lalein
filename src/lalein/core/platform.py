@@ -17,9 +17,11 @@ port and a secret token, see ``lalein.core.transport``) in a per-user directory.
 
 import os
 import stat
+import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 APP = "lalein"
 LEGACY_APP = "zundamon-jarvis"  # the name before 0.5
@@ -34,6 +36,16 @@ def system() -> System:
     if sys.platform == "win32":
         return "windows"
     return "linux"
+
+
+def has_nvidia_gpu(run: Callable[..., Any] = subprocess.run) -> bool:
+    """Linux: an NVIDIA GPU with a working driver (``nvidia-smi -L`` lists one). The CUDA builds
+    of the voice engine and of speech recognition need it; without it both run on the CPU."""
+    try:
+        r = run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and "GPU" in (r.stdout or "")
 
 
 def _sys(sys_: str | None) -> str:

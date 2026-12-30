@@ -239,7 +239,7 @@ def test_doctor_on_windows_reads_files_registry_and_gpus(home, tmp_path):
         autostart=lambda: r'"C:\Users\taro\.local\bin\lalein.exe" supervise')) == 0
     out = "\n".join(lines)
     assert "Windows" in out and "GPU: NVIDIA GeForce RTX 4070, Intel(R) UHD Graphics 770" in out
-    assert "CUDA デバイス: 0（音声認識は CPU（int8、遅め））" in out
+    assert "CUDA デバイス: 0（Whisper を選んだときは CPU（int8、遅め））" in out
     assert "running (listening)" in out  # the daemon log file, not the journal
     assert r"Run\Lalein): " in out and "lalein.exe" in out and "supervise" in out
     assert "サービス:" not in out  # service_status (systemctl) is not asked
@@ -268,7 +268,7 @@ def test_doctor_on_windows_survives_missing_probes(home, tmp_path):
     doctor.run_doctor(lines.append, **kw(home, system="windows", run=run, log_dir=tmp_path,
                                          cuda_devices=lambda: 1, autostart=lambda: None))
     out = "\n".join(lines)
-    assert "登録されていません" in out and "CUDA デバイス: 1（音声認識は CUDA）" in out
+    assert "登録されていません" in out and "CUDA デバイス: 1（Whisper を選んだときは CUDA）" in out
 
 
 def test_redact_windows_home_in_every_spelling():
@@ -312,3 +312,20 @@ def test_doctor_shows_the_update_line_from_the_cache(home):
     lines.clear()
     assert doctor.run_doctor(lines.append, **kw(home, update_line=broken)) == 0
     assert "更新: " in "\n".join(lines)
+
+
+def test_doctor_linux_says_where_speech_and_the_voice_run(home):
+    from lalein.system import engine
+
+    def run(argv, **kw_):
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    eng = engine.default_dest("linux")
+    eng.mkdir(parents=True)
+    (eng / engine.FLAVOR_MARKER).write_text("linux-cpu", encoding="utf-8")
+    lines: list[str] = []
+    assert doctor.run_doctor(lines.append, **kw(home, system="linux", run=run, cuda_devices=lambda: 0,
+                                                which=lambda n: f"/usr/bin/{n}")) == 0
+    out = "\n".join(lines)
+    assert "CUDA デバイス: 0（Whisper を選んだときは CPU（int8、遅め））" in out
+    assert "VOICEVOX エンジン: CPU 版" in out

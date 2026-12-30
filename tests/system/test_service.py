@@ -272,3 +272,58 @@ def test_start_detached_breaks_away_and_falls_back(monkeypatch):
     service.start_detached(["w.exe", "supervise"])
     assert calls[0] & service.CREATE_BREAKAWAY_FROM_JOB and calls[0] & service.DETACHED_PROCESS
     assert calls[1] == service.DETACHED_PROCESS | service.CREATE_NEW_PROCESS_GROUP
+
+
+def test_the_engine_unit_drops_use_gpu_for_the_cpu_build():
+    from importlib import resources
+
+    template = (resources.files("lalein") / "assets" / "systemd" / "voicevox.service").read_text(encoding="utf-8")
+    assert "--use_gpu" in service.render_unit(template, "/e/lalein")
+    cpu = service.render_unit(template, "/e/lalein", use_gpu=False)
+    assert "ExecStart=%h/.local/share/lalein/voicevox_engine/run --host 127.0.0.1 --port 50021" in cpu.splitlines()
+    assert "Description=VOICEVOX engine (Lalein TTS)" in cpu.splitlines()
+
+
+def test_install_services_linux_asks_the_installed_engine_for_the_gpu(tmp_path):
+    from lalein.system import engine
+
+    home = tmp_path / "h"
+    eng = home / ".local" / "share" / "lalein" / "voicevox_engine"
+    eng.mkdir(parents=True)
+    (eng / engine.FLAVOR_MARKER).write_text("linux-cpu", encoding="utf-8")
+    service.install_services("linux", run=Runner(), home=home)
+    unit = (home / ".config/systemd/user/voicevox.service").read_text(encoding="utf-8")
+    assert "--use_gpu" not in unit and "--port 50021" in unit
+
+
+def test_the_daemon_unit_finds_claude_wherever_it_is():
+    from importlib import resources
+
+    template = (resources.files("lalein") / "assets" / "systemd" / "lalein.service").read_text(encoding="utf-8")
+    path = service.unit_path("/home/u/.local/state/omarchy/agent-accounts/bin/claude",
+                             "/usr/share/omarchy/bin:/usr/bin:/home/u/.local/bin")
+    unit = service.render_unit(template, "/home/u/.local/bin/lalein", extra_path=path)
+    line = next(x for x in unit.splitlines() if x.startswith("Environment=PATH="))
+    dirs = line.removeprefix("Environment=PATH=").split(":")
+    assert dirs[0] == "/home/u/.local/state/omarchy/agent-accounts/bin"  # claude's folder first
+    assert dirs[1:5] == ["%h/.local/share/mise/shims", "%h/.local/bin", "/usr/local/bin", "/usr/bin"]
+    assert dirs[5:] == ["/usr/share/omarchy/bin", "/home/u/.local/bin"]  # the setup's PATH, no repeats
+    # the engine's unit has no PATH to change
+    vv = (resources.files("lalein") / "assets" / "systemd" / "voicevox.service").read_text(encoding="utf-8")
+    assert service.render_unit(vv, "/e/lalein", extra_path=path) == vv
+    assert service.unit_path(None, "") == []
+
+
+def test_manager_path_reads_the_user_managers_environment():
+    import subprocess
+    import types
+
+    out = "HOME=/home/u\nPATH=/usr/share/omarchy/bin:/usr/bin\nLANG=ja_JP.UTF-8\n"
+    assert service.manager_path(lambda *a, **k: types.SimpleNamespace(returncode=0, stdout=out)) == \
+        "/usr/share/omarchy/bin:/usr/bin"
+    assert service.manager_path(lambda *a, **k: types.SimpleNamespace(returncode=1, stdout=out)) == ""
+
+    def missing(*a, **k):
+        raise FileNotFoundError("systemctl")
+
+    assert service.manager_path(missing) == ""

@@ -10,7 +10,7 @@ Read this when the user asks how you (Lalein) work, where something is kept, or 
   - Windows: the `Lalein` value in the registry's Run key starts `laleinw supervise`, which keeps the daemon, VOICEVOX and the tray icon running.
 - **Ears:**
   - The microphone is read continuously, and a voice activity detector (Silero VAD) finds where speech starts and ends.
-  - Whisper large-v3-turbo transcribes the speech on the computer: faster-whisper on Linux and Windows, MLX on Apple silicon.
+  - SenseVoice transcribes the speech on the computer, on the CPU through sherpa-onnx (`stt_backend` in config.toml: `sensevoice`, the default, `reazonspeech`, or `whisper` for Whisper large-v3-turbo: faster-whisper on Linux and Windows, MLX on Apple silicon).
   - With speakers instead of headphones, the mic hears Lalein. On a Mac with built-in speakers, Lalein stops listening while it talks (`duplex = "half"`). On Linux, PipeWire echo cancellation can be installed (`lalein audio install`; its mic is `zundamon_jarvis_aec_source`).
 - **Brain:** a Claude Code session through the Claude Agent SDK, using the user's `claude` login (never the API key).
   - It runs in the working directory, so that folder's CLAUDE.md, `.claude/` settings, skills and MCP servers apply, as do the user's own (`~/.claude`).

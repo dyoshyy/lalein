@@ -5,6 +5,8 @@ import numpy as np
 
 from lalein.voice import stt
 
+REAL_FETCH_MISSING_MODEL = stt.fetch_missing_model  # before the autouse fixture replaces it
+
 
 def test_make_transcriber_picks_backend(monkeypatch):
     class FakeLinux:
@@ -13,10 +15,10 @@ def test_make_transcriber_picks_backend(monkeypatch):
     class FakeMac:
         pass
 
-    monkeypatch.setattr(stt, "Transcriber", FakeLinux)
+    monkeypatch.setattr(stt, "device_transcriber", FakeLinux)
     monkeypatch.setattr(stt, "MlxTranscriber", FakeMac)
-    assert isinstance(stt.make_transcriber("mac"), FakeMac)
-    assert isinstance(stt.make_transcriber("linux"), FakeLinux)
+    assert isinstance(stt.make_transcriber("mac", backend="whisper"), FakeMac)
+    assert isinstance(stt.make_transcriber("linux", backend="whisper"), FakeLinux)
 
 
 def test_mlx_transcriber_calls_mlx_with_japanese(monkeypatch):
@@ -39,9 +41,10 @@ def test_mlx_transcriber_calls_mlx_with_japanese(monkeypatch):
 
 # ---- Windows: cuBLAS/cuDNN DLL directories, CUDA or the CPU ----
 
-def test_make_transcriber_on_windows_goes_through_the_device_choice(monkeypatch):
-    monkeypatch.setattr(stt, "windows_transcriber", lambda: "win")
-    assert stt.make_transcriber("windows") == "win"
+def test_make_transcriber_on_linux_and_windows_goes_through_the_device_choice(monkeypatch):
+    monkeypatch.setattr(stt, "device_transcriber", lambda: "chosen")
+    assert stt.make_transcriber("windows", backend="whisper") == "chosen"
+    assert stt.make_transcriber("linux", backend="whisper") == "chosen"
 
 
 def _site(tmp_path, *pkgs):
@@ -82,8 +85,9 @@ def test_cuda_dll_dirs_without_the_nvidia_wheels_change_nothing(tmp_path):
 class FakeWhisper:
     made: list = []
 
-    def __init__(self, device, compute_type, fail=False):
+    def __init__(self, device, compute_type, fail=False, cpu_threads=0):
         self.device, self.compute_type, self.fail = device, compute_type, fail
+        self.cpu_threads = cpu_threads
         FakeWhisper.made.append((device, compute_type))
 
     def transcribe(self, audio):
@@ -93,26 +97,26 @@ class FakeWhisper:
         return ""
 
 
-def test_windows_uses_cuda_when_it_runs(monkeypatch):
+def test_uses_cuda_when_it_runs(monkeypatch):
     FakeWhisper.made = []
-    t = stt.windows_transcriber(FakeWhisper, cuda_device_count=lambda: 1)
+    t = stt.device_transcriber(FakeWhisper, cuda_device_count=lambda: 1)
     assert (t.device, t.compute_type) == ("cuda", "float16")
     assert FakeWhisper.made == [("cuda", "float16")]
 
 
-def test_windows_falls_back_to_the_cpu(caplog):
+def test_falls_back_to_the_cpu(caplog):
     caplog.set_level("INFO", logger="lalein.voice.stt")
     FakeWhisper.made = []
-    t = stt.windows_transcriber(FakeWhisper, cuda_device_count=lambda: 0)
+    t = stt.device_transcriber(FakeWhisper, cuda_device_count=lambda: 0)
     assert (t.device, t.compute_type) == ("cpu", "int8") and FakeWhisper.made == [("cpu", "int8")]
     assert "no CUDA device" in caplog.text
 
     FakeWhisper.made = []
 
-    def broken_cuda(device, compute_type):
-        return FakeWhisper(device, compute_type, fail=device == "cuda")
+    def broken_cuda(device, compute_type, cpu_threads=0):
+        return FakeWhisper(device, compute_type, fail=device == "cuda", cpu_threads=cpu_threads)
 
-    t = stt.windows_transcriber(broken_cuda, cuda_device_count=lambda: 1)
+    t = stt.device_transcriber(broken_cuda, cuda_device_count=lambda: 1)
     assert (t.device, t.compute_type) == ("cpu", "int8")
     assert FakeWhisper.made == [("cuda", "float16"), ("cpu", "int8")]
     assert "cublas64_12.dll" in caplog.text
@@ -120,15 +124,19 @@ def test_windows_falls_back_to_the_cpu(caplog):
     def no_driver():
         raise RuntimeError("CUDA driver version is insufficient")
 
-    t = stt.windows_transcriber(FakeWhisper, cuda_device_count=no_driver)
+    t = stt.device_transcriber(FakeWhisper, cuda_device_count=no_driver)
     assert t.device == "cpu"
 
 
-def test_linux_keeps_cuda_without_asking(monkeypatch):
-    made = []
-    monkeypatch.setattr(stt, "Transcriber", lambda **kw: made.append(kw) or "t")
-    monkeypatch.setattr(stt, "windows_transcriber", lambda: 1 / 0)
-    assert stt.make_transcriber("linux") == "t" and made == [{}]  # Transcriber's cuda/float16
+def test_the_cpu_gets_a_thread_per_physical_core_within_4_to_8():
+    assert stt.cpu_threads(lambda: 16) == 8
+    assert stt.cpu_threads(lambda: 12) == 6
+    assert stt.cpu_threads(lambda: 64) == 8
+    assert stt.cpu_threads(lambda: 4) == 4
+    assert stt.cpu_threads(lambda: None) == 4
+    FakeWhisper.made = []
+    t = stt.device_transcriber(FakeWhisper, cuda_device_count=lambda: 0)
+    assert t.cpu_threads == stt.cpu_threads()
 
 
 def test_faster_whisper_transcriber_returns_segment_metrics(monkeypatch):
@@ -160,24 +168,26 @@ class FakeSherpa:
     made: list = []
 
 
-def test_make_transcriber_defaults_to_whisper_and_picks_sherpa(monkeypatch):
+def test_make_transcriber_defaults_to_sensevoice_and_still_picks_whisper(monkeypatch):
     FakeSherpa.made = []
-    monkeypatch.setattr(stt, "Transcriber", lambda **kw: "whisper")
+    monkeypatch.setattr(stt, "device_transcriber", lambda: "whisper")
     monkeypatch.setattr(stt, "SherpaTranscriber", FakeSherpa)
-    assert stt.make_transcriber("linux") == "whisper"
+    assert isinstance(stt.make_transcriber("linux"), FakeSherpa)
+    assert FakeSherpa.made == ["sensevoice"]
+    FakeSherpa.made = []
     assert stt.make_transcriber("linux", backend="whisper") == "whisper"
     assert isinstance(stt.make_transcriber("linux", backend="reazonspeech"), FakeSherpa)
     assert FakeSherpa.made == ["reazonspeech"]
 
 
-def test_missing_sherpa_extra_falls_back_to_whisper(monkeypatch, caplog):
+def test_missing_sherpa_onnx_falls_back_to_whisper(monkeypatch, caplog):
     def not_installed(backend):
         raise ImportError("No module named 'sherpa_onnx'")
 
-    monkeypatch.setattr(stt, "Transcriber", lambda **kw: "whisper")
+    monkeypatch.setattr(stt, "device_transcriber", lambda: "whisper")
     monkeypatch.setattr(stt, "SherpaTranscriber", not_installed)
     assert stt.make_transcriber("linux", backend="sensevoice") == "whisper"
-    assert "lalein[sherpa]" in caplog.text
+    assert "needs sherpa-onnx" in caplog.text
 
 
 def test_sherpa_transcriber_pads_k2_and_returns_the_text(monkeypatch):
@@ -213,7 +223,7 @@ def test_sherpa_failure_other_than_import_falls_back_to_whisper(monkeypatch, cap
     def offline(backend):
         raise OSError("cannot reach huggingface.co")
 
-    monkeypatch.setattr(stt, "Transcriber", lambda **kw: "whisper")
+    monkeypatch.setattr(stt, "device_transcriber", lambda: "whisper")
     monkeypatch.setattr(stt, "SherpaTranscriber", offline)
     assert stt.make_transcriber("linux", backend="reazonspeech") == "whisper"
     assert "cannot reach huggingface.co" in caplog.text
@@ -255,3 +265,45 @@ def test_filter_works_on_sherpa_output_without_metrics():
     assert run(voiced) == "今日の天気を教えて"  # no metrics and not speaking: kept
     tracker.started("今日の天気を教えてあげます")
     assert run(voiced) == "" and drops[-1] == "echo"
+
+
+def test_a_cached_model_is_not_fetched():
+    ran = []
+    assert REAL_FETCH_MISSING_MODEL("sensevoice", run=lambda *a, **k: ran.append(a), cached=lambda b: True)
+    assert ran == []
+
+
+def test_a_missing_model_is_fetched_in_a_child_without_offline_mode(monkeypatch):
+    import subprocess
+    import types
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    seen = {}
+    state = {"cached": False}
+
+    def run(argv, **kw):
+        seen["argv"], seen["env"] = argv, kw["env"]
+        state["cached"] = True
+        return types.SimpleNamespace(returncode=0, stderr="")
+
+    assert REAL_FETCH_MISSING_MODEL("sensevoice", run=run, cached=lambda b: state["cached"])
+    assert "HF_HUB_OFFLINE" not in seen["env"]
+    assert "backend='sensevoice'" in seen["argv"][-1]
+
+    def fails(argv, **kw):
+        return types.SimpleNamespace(returncode=1, stderr="ConnectionError: huggingface.co")
+
+    assert not REAL_FETCH_MISSING_MODEL("sensevoice", run=fails, cached=lambda b: False)
+
+    def hangs(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, 900)
+
+    assert not REAL_FETCH_MISSING_MODEL("sensevoice", run=hangs, cached=lambda b: False)
+
+
+def test_no_model_and_no_network_falls_back_to_whisper(monkeypatch, caplog):
+    monkeypatch.setattr(stt, "fetch_missing_model", lambda backend: False)
+    monkeypatch.setattr(stt, "SherpaTranscriber", lambda b: 1 / 0)
+    monkeypatch.setattr(stt, "device_transcriber", lambda: "whisper")
+    assert stt.make_transcriber("linux") == "whisper"
+    assert "not downloaded" in caplog.text

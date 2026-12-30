@@ -13,7 +13,8 @@ def set_home(monkeypatch, path):
     monkeypatch.setenv("HOME", str(path))
     monkeypatch.setenv("USERPROFILE", str(path))  # Path.home() on Windows
 
-from lalein.core.platform import config_dir, data_dir, log_dir, runtime_dir, socket_path, system
+from lalein.core.platform import (config_dir, data_dir, has_nvidia_gpu, log_dir, runtime_dir,
+                                  socket_path, system)
 
 
 def test_linux_paths_unchanged(monkeypatch, tmp_path):
@@ -138,3 +139,24 @@ def test_the_pre_rename_directories_are_used_until_they_are_moved(monkeypatch, t
         assert getattr(plat, f)(sys_, legacy=False) == p  # where the migration moves it
     new["config_dir"].mkdir(parents=True)  # once the new one exists, it wins
     assert plat.config_dir(sys_) == new["config_dir"]
+
+
+
+def test_has_nvidia_gpu_asks_nvidia_smi():
+    # imported at the top, before the autouse fixture replaces the module's function
+    import subprocess
+    import types
+
+    def answer(code, out=""):
+        return lambda *a, **k: types.SimpleNamespace(returncode=code, stdout=out)
+
+    def missing(*a, **k):
+        raise FileNotFoundError("nvidia-smi")
+
+    def hung(*a, **k):
+        raise subprocess.TimeoutExpired("nvidia-smi", 10)
+
+    assert has_nvidia_gpu(answer(0, "GPU 0: NVIDIA GeForce RTX 4070 (UUID: GPU-x)\n"))
+    assert not has_nvidia_gpu(answer(9))  # no driver
+    assert not has_nvidia_gpu(answer(0, "No devices were found\n"))
+    assert not has_nvidia_gpu(missing) and not has_nvidia_gpu(hung)
